@@ -160,6 +160,10 @@ function appComponent() {
     appVersion: (typeof window !== 'undefined' && window.APP_VERSION) || { version: 'dev', builtAt: new Date().toISOString() },
     view: 'home',
     loaded: false,
+    // Tick reactivo cada segundo (ver init). Permite que los getters dependientes
+    // del reloj (banner de actividad activa en Home) se actualicen sin tener que
+    // mantener intervalos por componente.
+    nowMs: Date.now(),
 
     // Settings — navegación por secciones (sidebar desktop / dropdown mobile)
     settingsSection: 'profile',
@@ -399,6 +403,10 @@ function appComponent() {
         try { await api.health(); } catch {}
         await this.loadAll();
         this.loaded = true;
+        // Tick global cada segundo. Lo usan los getters reactivos de tiempo
+        // transcurrido (banner de actividad activa en Home, etc.). Coste irrisorio.
+        this.nowMs = Date.now();
+        setInterval(() => { this.nowMs = Date.now(); }, 1000);
         setInterval(() => {
           if (this.view !== 'home') return;
           if (document.visibilityState !== 'visible') return;  // battery: skip si oculta
@@ -628,6 +636,66 @@ function appComponent() {
     finishOnboarding() {
       try { localStorage.setItem('permissionsAsked', '1'); } catch {}
       this.view = 'home';
+    },
+
+    // ── Actividad activa cruzando vistas (Home banner) ──
+    // Detecta si hay sesión de gym o ruta de bici en curso, calcula el tiempo
+    // transcurrido en vivo (basado en `started_at` del servidor, no en intervalos
+    // locales — así sobrevive a recargas y a moverse por la app).
+    get hasActiveActivity() {
+      return !!(this.gym?.activeSession || this.cyc?.sessionId);
+    },
+    _elapsedFromIso(iso) {
+      if (!iso) return null;
+      const start = new Date(iso.includes('Z') || iso.includes('+') ? iso : iso + 'Z').getTime();
+      if (!Number.isFinite(start)) return null;
+      const sec = Math.max(0, Math.round(((this.nowMs || Date.now()) - start) / 1000));
+      return this.formatSec(sec);
+    },
+    get activeGymElapsed() {
+      return this._elapsedFromIso(this.gym?.activeSession?.started_at);
+    },
+    get activeCyclingElapsed() {
+      // Si el timer local está corriendo, su formato ya es preciso.
+      if (this.cyc?.elapsedFmt && this.cyc?.elapsedSec > 0) return this.cyc.elapsedFmt;
+      return this._elapsedFromIso(this.cyc?.active?.started_at);
+    },
+    resumeGymFromHome() {
+      this.view = 'sport';
+      this.sportSub = 'gym';
+      this.loadGym?.().then(() => {
+        if (this.gym.activeSession) this.resumeActiveSession();
+      }).catch(() => {});
+    },
+    resumeCyclingFromHome() {
+      this.view = 'sport';
+      this.sportSub = 'cycling';
+      this.cyc.sub = 'rodar';
+      // El timer + GPS deberían seguir corriendo desde cyclingStart().
+      // Forzar re-init del mapa cuando el usuario llega.
+      this.$nextTick(() => this._initCyclingMap?.());
+    },
+
+    // Navegación por el tab bar inferior. SIEMPRE va al inicio de la sección,
+    // descartando cualquier subview activo (gym/cycling/coach/etc).
+    // El estado de sesiones activas (gym session, cycling session) NO se toca:
+    // los timers y el GPS siguen corriendo en background.
+    goToTab(name) {
+      if (name === 'home') {
+        this.view = 'home';
+      } else if (name === 'camera') {
+        this.view = 'camera';
+        this.camTab = 'capture';
+      } else if (name === 'sport') {
+        this.view = 'sport';
+        this.sportSub = 'menu';
+        // gym.subview y cyc.sub se quedan como estén — si vuelve a entrar al
+        // gym/cycling desde el menú, retoma donde estaba.
+        this.loadGym?.().catch(() => {});
+      } else if (name === 'weight') {
+        this.view = 'weight';
+        this.loadStats?.().catch(() => {});
+      }
     },
 
     haptic(kind = 'light') {
@@ -1918,12 +1986,17 @@ function appComponent() {
     closeSessionSummary() {
       const origin = this.gym.summary?.origin || 'calendar';
       this.gym.summary = null;
-      this.gym.subview = origin === 'calendar' ? 'calendar' : origin;
       this._stopEditMic();
       this.gym.editOpen = false;
       this.gym.editText = '';
       this.gym.editError = '';
       this.gym.editSummary = '';
+      // Si lo abrió desde el calendario del menú Sport, volver allí (no a gym list)
+      if (origin === 'calendar') {
+        this.sportSub = 'menu';
+      } else {
+        this.gym.subview = origin;
+      }
     },
 
     // ── Editor de sesión grabada ──
@@ -2102,7 +2175,7 @@ function appComponent() {
       if (s.kind === 'cycling') {
         this.sportSub = 'cycling';
         this.loadCycling?.();
-        this.openCyclingDetail(s.id);
+        this.openCyclingDetail(s.id, 'calendar');
       } else {
         this.sportSub = 'gym';
         this.openSessionSummary(s.id, 'calendar');
@@ -3377,7 +3450,7 @@ function appComponent() {
       } catch (e) { return null; }
     },
 
-    async openCyclingDetail(id) {
+    async openCyclingDetail(id, origin = 'history') {
       try {
         const [detail, attempts, stats, splits] = await Promise.all([
           cyclingApi.session(id),
@@ -3391,9 +3464,24 @@ function appComponent() {
         detail._stats = stats || null;
         detail._splits = splits?.splits || [];
         this.cyc.detail = detail;
+        this.cyc.detailOrigin = origin;
         this.cyc.sub = 'detail';
         this.$nextTick(() => this._initRideDetailMap());
       } catch (e) { alert(e.message); }
+    },
+    // Sale del detalle de ruta respetando el origen: si entró desde el calendario
+    // de Sport, vuelve a sportSub='menu'. Si entró desde el listado de rutas,
+    // vuelve a cyc.sub='history'.
+    closeCyclingDetail() {
+      this._destroyRideDetailMap?.();
+      const origin = this.cyc.detailOrigin || 'history';
+      this.cyc.detail = null;
+      this.cyc.detailOrigin = null;
+      if (origin === 'calendar') {
+        this.sportSub = 'menu';
+      } else {
+        this.cyc.sub = 'history';
+      }
     },
 
     _initRideDetailMap() {
@@ -3891,8 +3979,8 @@ window.app = appComponent;
 
 // Versión deployada (incrementar al hacer deploy)
 window.APP_VERSION = {
-  version: 'v95',
-  builtAt: '2026-05-27T19:00:00Z',
+  version: 'v96',
+  builtAt: '2026-05-27T20:30:00Z',
 };
 
 // Directiva Alpine para number count-up: x-num="value"

@@ -1048,10 +1048,10 @@ button.link-btn {
     left: 50%;
     transform: translateX(-50%);
     right: auto;
-    width: 100%;
-    max-width: 1100px;
-    padding: 10px 28px calc(10px + var(--safe-bottom));
-    border-radius: 18px 18px 0 0;
+    width: calc(100% - 56px);
+    max-width: 1044px; /* = 1100 (.screen) − 56 (2× padding) → coincide con el contenido interior */
+    padding: 10px 0 calc(10px + var(--safe-bottom));
+    border-radius: 10px 10px 0 0;
     border: 0.5px solid var(--border);
     border-bottom: none;
   }
@@ -2058,6 +2058,63 @@ textarea { min-height: 60px; resize: vertical; }
   max-width: 680px;
   margin-left: auto;
   margin-right: auto;
+}
+
+/* ====== Sport (menu) desktop layout: calendar+menu LEFT, day-detail RIGHT ====== */
+@media (min-width: 960px) {
+  .sport-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto auto;
+    gap: 14px 20px;
+    align-items: start;
+  }
+  .sport-section > .topbar { grid-column: 1 / -1; }
+  .sport-section > .resume-banner { grid-column: 1 / -1; }
+  .sport-section > .calendar-card {
+    grid-column: 1;
+    grid-row: 3;
+    max-width: none;
+    margin: 0;
+  }
+  .sport-section > .day-detail {
+    grid-column: 2;
+    grid-row: 3 / span 3;
+    margin: 0;
+    position: sticky;
+    top: 18px;
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+  }
+  .sport-section > .day-detail-empty {
+    grid-column: 2;
+    grid-row: 3;
+    margin: 0;
+    padding: 28px 22px;
+    background: var(--card);
+    border: 1px dashed var(--border);
+    border-radius: 18px;
+    text-align: center;
+    align-self: start;
+  }
+  .sport-section > .sport-elige {
+    grid-column: 1;
+    grid-row: 4;
+    margin: 12px 0 0;
+  }
+  .sport-section > .sport-menu {
+    grid-column: 1;
+    grid-row: 5;
+    max-width: none;
+    margin: 0;
+  }
+  /* El day-detail-empty solo se ve en desktop. En móvil ocupa flujo normal pero
+     no queremos un placeholder grande arriba: lo ocultamos por defecto y solo
+     mostramos en desktop. */
+}
+.day-detail-empty { display: none; }
+@media (min-width: 960px) {
+  .day-detail-empty { display: block; }
 }
 .sport-card {
   width: 100%;
@@ -3080,6 +3137,87 @@ textarea { min-height: 60px; resize: vertical; }
 details { margin: 8px 0; }
 details summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 4px 0; }
 details ul { padding-left: 16px; }
+
+/* ===== Banner de actividad en curso (Home) ===== */
+.active-banner {
+  display: flex; flex-direction: column; gap: 10px;
+  margin: 0 0 14px;
+}
+.active-row {
+  display: grid;
+  grid-template-columns: auto 38px 1fr auto 24px;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, rgba(255,122,69,0.16), rgba(110,168,255,0.08));
+  border: 1px solid rgba(255,122,69,0.45);
+  border-radius: 16px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  font-family: inherit;
+  width: 100%;
+  margin: 0;
+  min-height: 0;
+  transition: transform 0.12s ease, border-color 0.2s ease;
+}
+.active-row.cycling {
+  background: linear-gradient(135deg, rgba(110,168,255,0.18), rgba(77,208,168,0.08));
+  border-color: rgba(110,168,255,0.5);
+}
+.active-row:hover { border-color: var(--accent); }
+.active-row.cycling:hover { border-color: var(--intake); }
+.active-row:active { transform: scale(0.995); }
+.active-pulse {
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 0 rgba(255,122,69,0.7);
+  animation: activePulse 1.4s ease-out infinite;
+}
+.active-row.cycling .active-pulse {
+  background: var(--intake);
+  box-shadow: 0 0 0 0 rgba(110,168,255,0.7);
+  animation-name: activePulseBlue;
+}
+@keyframes activePulse {
+  0% { box-shadow: 0 0 0 0 rgba(255,122,69,0.7); }
+  100% { box-shadow: 0 0 0 14px rgba(255,122,69,0); }
+}
+@keyframes activePulseBlue {
+  0% { box-shadow: 0 0 0 0 rgba(110,168,255,0.7); }
+  100% { box-shadow: 0 0 0 14px rgba(110,168,255,0); }
+}
+.active-ico {
+  width: 38px; height: 38px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--card);
+  border-radius: 12px;
+  color: var(--accent);
+}
+.active-row.cycling .active-ico { color: var(--intake); }
+.active-ico svg { width: 22px; height: 22px; }
+.active-text { min-width: 0; }
+.active-name {
+  font-weight: 800; font-size: 15px;
+  letter-spacing: -0.2px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.active-text .muted.small { font-size: 14px; color: var(--text); font-weight: 600; margin-top: 1px; text-transform: none; letter-spacing: 0; }
+.active-clock {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 18px;
+  color: var(--accent);
+  padding: 4px 10px;
+  background: rgba(0,0,0,0.25);
+  border-radius: 8px;
+}
+.active-row.cycling .active-clock { color: var(--intake); }
+.active-cta { color: var(--muted); display: flex; align-items: center; justify-content: center; }
 
 /* ===== Day detail: lista de sesiones del día ===== */
 .day-sessions {

@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Evolvea">
-  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=95">
-  <link rel="alternate icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=95">
-  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch.png?v=95">
-  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=95">
-  <link rel="stylesheet" href="/css/app.css?v=95">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=96">
+  <link rel="alternate icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=96">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch.png?v=96">
+  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=96">
+  <link rel="stylesheet" href="/css/app.css?v=96">
 </head>
 <body x-data="app">
   <!-- Pull-to-refresh indicator -->
@@ -29,7 +29,7 @@
     <section x-show="view === 'onboarding'" class="view onboarding-view" x-cloak>
       <div class="onboard-hero">
         <div class="onboard-logo" aria-hidden="true">
-          <img src="/icons/icon-192.png?v=95" alt="" width="96" height="96">
+          <img src="/icons/icon-192.png?v=96" alt="" width="96" height="96">
         </div>
         <h1 class="onboard-title">Evolvea</h1>
         <p class="onboard-sub muted">
@@ -143,6 +143,53 @@
         <span class="hr-icon">♥</span>
         <strong x-text="ble.bpm"></strong>
         <span class="muted small">bpm · live</span>
+      </div>
+
+      <!-- Banner: actividad en curso (gym o bici). Reloj sigue desde started_at. -->
+      <div class="active-banner" x-show="hasActiveActivity" x-cloak>
+        <button type="button" class="active-row gym" x-show="gym.activeSession" @click="resumeGymFromHome()">
+          <span class="active-pulse" aria-hidden="true"></span>
+          <span class="active-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="9" width="3" height="6" rx="1"/>
+              <rect x="19" y="9" width="3" height="6" rx="1"/>
+              <rect x="5" y="10.5" width="3" height="3"/>
+              <rect x="16" y="10.5" width="3" height="3"/>
+              <rect x="8" y="11" width="8" height="2"/>
+            </svg>
+          </span>
+          <div class="active-text">
+            <div class="active-name">Entreno en curso</div>
+            <div class="muted small" x-text="dayTypeLabel('gym', gym.activeSession?.day_key).replace(/^🏋️\s*/, '')"></div>
+          </div>
+          <div class="active-clock" x-text="activeGymElapsed"></div>
+          <span class="active-cta" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="M9 6l6 6-6 6"/></svg>
+          </span>
+        </button>
+        <button type="button" class="active-row cycling" x-show="cyc.sessionId" @click="resumeCyclingFromHome()">
+          <span class="active-pulse" aria-hidden="true"></span>
+          <span class="active-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="5.5" cy="17.5" r="3.5"/>
+              <circle cx="18.5" cy="17.5" r="3.5"/>
+              <path d="M5.5 17.5l4-7h6l-2-4h-3"/>
+              <path d="M14.5 10.5l4 7"/>
+            </svg>
+          </span>
+          <div class="active-text">
+            <div class="active-name">Ruta en bici</div>
+            <div class="muted small">
+              <span x-text="cyc.distance ? formatKm(cyc.distance) + ' km' : 'iniciando…'"></span>
+              <span x-show="cyc.hr"> · <span x-text="cyc.hr"></span> bpm</span>
+              <span x-show="cyc.paused"> · pausada</span>
+            </div>
+          </div>
+          <div class="active-clock" x-text="activeCyclingElapsed"></div>
+          <span class="active-cta" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="M9 6l6 6-6 6"/></svg>
+          </span>
+        </button>
       </div>
 
       <div class="card pending" x-show="pendingMeals.length > 0">
@@ -880,7 +927,7 @@
     </section>
 
     <!-- ============= SPORT (calendario + menu Gym / Bici) ============= -->
-    <section x-show="view === 'sport' && sportSub === 'menu'" class="view">
+    <section x-show="view === 'sport' && sportSub === 'menu'" class="view sport-section">
       <header class="topbar">
         <h2>Sport</h2>
         <button class="link-btn" @click="view = 'settings'" aria-label="ajustes">⚙</button>
@@ -994,7 +1041,12 @@
                 class="cta-train" @click="goToPreview()">▶ ENTRENAR HOY</button>
       </div>
 
-      <p class="muted small" style="margin: 16px 0 10px">Elige actividad</p>
+      <!-- Placeholder de la columna derecha en desktop cuando no hay día seleccionado -->
+      <div class="day-detail-empty muted small" x-show="!gym.selectedDay">
+        Toca un día del calendario para ver lo que hiciste.
+      </div>
+
+      <p class="muted small sport-elige" style="margin: 16px 0 10px">Elige actividad</p>
       <div class="sport-menu">
         <button class="sport-card" @click="sportSub = 'gym'; loadGym()">
           <div class="sport-ico">🏋️</div>
@@ -2091,7 +2143,7 @@
       <!-- Detalle ruta (ficha completa) -->
       <div x-show="cyc.sub === 'detail' && cyc.detail" class="ride-detail">
         <header class="topbar">
-          <button class="link-btn" @click="cyc.sub = 'history'" aria-label="volver">←</button>
+          <button class="link-btn" @click="closeCyclingDetail()" aria-label="volver">←</button>
           <div class="ride-title-wrap">
             <strong x-show="!cyc.detail?._editingName" class="ride-title"
                     x-text="cyc.detail?.name || (cyc.detail && new Date(cyc.detail.started_at + 'Z').toLocaleDateString('es-ES', {weekday:'long', day:'numeric', month:'short', year:'numeric'}))"></strong>
@@ -2431,27 +2483,27 @@
       </div>
     </section>
 
-    <!-- TABS -->
+    <!-- TABS — siempre llevan al inicio de la sección, sin importar el subview activo -->
     <nav class="tabs">
-      <button :class="{active: view === 'home'}" @click="view = 'home'">
+      <button :class="{active: view === 'home'}" @click="goToTab('home')">
         <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
         <div class="tab-lbl">Hoy</div>
       </button>
-      <button :class="{active: view === 'camera'}" @click="view = 'camera'">
+      <button :class="{active: view === 'camera'}" @click="goToTab('camera')">
         <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><circle cx="12" cy="13" r="4"/></svg>
         <div class="tab-lbl">Nutrición</div>
       </button>
-      <button :class="{active: view === 'sport'}" @click="view = 'sport'; loadGym(); sportSub === 'cycling' ? loadCycling() : null">
+      <button :class="{active: view === 'sport'}" @click="goToTab('sport')">
         <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6L4 8M18 18l2-2M6.5 11.5l6 6M11.5 6.5l6 6"/><rect x="2" y="9" width="4" height="6" rx="1"/><rect x="18" y="9" width="4" height="6" rx="1"/></svg>
         <div class="tab-lbl">Sport</div>
       </button>
-      <button :class="{active: view === 'weight'}" @click="view = 'weight'; loadStats()">
+      <button :class="{active: view === 'weight'}" @click="goToTab('weight')">
         <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l4-4 4 4 4-7 6 7"/><circle cx="6" cy="8" r="1"/><circle cx="18" cy="6" r="1"/></svg>
         <div class="tab-lbl">Stats</div>
       </button>
     </nav>
   </main>
 
-  <script type="module" src="/js/app.js?v=95"></script>
+  <script type="module" src="/js/app.js?v=96"></script>
 </body>
 </html>
