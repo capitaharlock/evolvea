@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Evolvea — elegir icono</title>
+  <style>
+    :root {
+      --bg: #0b0d10;
+      --card: #14181d;
+      --card-2: #1c2129;
+      --text: #e8ecf1;
+      --muted: #8a93a0;
+      --accent: #ff7a45;
+      --green: #4dd0a8;
+      --border: #232a33;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 48px 24px 80px; }
+    h1 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.5px; }
+    .lede { color: var(--muted); margin: 0 0 36px; font-size: 15px; line-height: 1.5; max-width: 580px; }
+    .lede code { background: var(--card-2); padding: 1px 6px; border-radius: 4px; color: var(--text); font-size: 13px; }
+    .opt {
+      display: grid;
+      grid-template-columns: 192px 1fr;
+      gap: 24px;
+      align-items: center;
+      padding: 20px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      margin-bottom: 16px;
+    }
+    .opt-icon {
+      width: 192px; height: 192px;
+      border-radius: 38px;
+      overflow: hidden;
+      box-shadow: 0 8px 24px -8px rgba(0,0,0,0.6);
+    }
+    .opt-icon img { width: 100%; height: 100%; display: block; }
+    .opt-meta { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .opt-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .opt-name { font-size: 22px; font-weight: 800; letter-spacing: -0.3px; margin: 0; }
+    .opt-id { color: var(--muted); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; }
+    .opt-desc { color: var(--muted); font-size: 14px; line-height: 1.5; margin: 0; }
+    .opt-sizes {
+      display: flex; gap: 18px; align-items: center; margin-top: 4px;
+      padding-top: 12px; border-top: 1px dashed var(--border);
+    }
+    .opt-sizes-lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .opt-sizes .mini {
+      display: flex; flex-direction: column; align-items: center; gap: 4px;
+    }
+    .opt-sizes .mini img { display: block; border-radius: 6px; }
+    .opt-sizes .mini span { font-size: 11px; color: var(--muted); }
+    .footer {
+      margin-top: 40px;
+      padding: 20px;
+      background: var(--card-2);
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    .footer strong { color: var(--text); }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    @media (max-width: 640px) {
+      .opt { grid-template-columns: 1fr; }
+      .opt-icon { width: 100%; aspect-ratio: 1; height: auto; max-width: 280px; }
+      .opt-sizes { flex-wrap: wrap; gap: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Evolvea · elegir icono</h1>
+    <p class="lede">
+      5 alternativas al icono actual (que parecía señal wifi).
+      Dime cuál te gusta por su <code>id</code> y la dejo como icono oficial (favicon + apple-touch + PWA).
+    </p>
+
+    <div class="opt">
+      <div class="opt-icon"><img src="options/sprout-512.png" alt="Sprout"></div>
+      <div class="opt-meta">
+        <div class="opt-head">
+          <h2 class="opt-name">Brote</h2>
+          <span class="opt-id">id: sprout</span>
+        </div>
+        <p class="opt-desc">
+          Un tallo con dos hojas asimétricas. Evoca crecimiento, nutrición y evolución.
+          Personalidad orgánica, lectura inmediata como planta.
+        </p>
+        <div class="opt-sizes">
+          <span class="opt-sizes-lbl">Tamaños</span>
+          <div class="mini"><img src="options/sprout-32.png" width="32" height="32" alt=""><span>32 (favicon)</span></div>
+          <div class="mini"><img src="options/sprout-512.png" width="64" height="64" alt=""><span>64</span></div>
+          <div class="mini"><img src="options/sprout-512.png" width="128" height="128" alt=""><span>128</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="opt">
+      <div class="opt-icon"><img src="options/peak-512.png" alt="Peak"></div>
+      <div class="opt-meta">
+        <div class="opt-head">
+          <h2 class="opt-name">Cima</h2>
+          <span class="opt-id">id: peak</span>
+        </div>
+        <p class="opt-desc">
+          Montaña con la cima oscura y un sol verde menta detrás. Encaja con la idea
+          de objetivo, deporte de fondo, llegar arriba. Lectura clara incluso a 32px.
+        </p>
+        <div class="opt-sizes">
+          <span class="opt-sizes-lbl">Tamaños</span>
+          <div class="mini"><img src="options/peak-32.png" width="32" height="32" alt=""><span>32 (favicon)</span></div>
+          <div class="mini"><img src="options/peak-512.png" width="64" height="64" alt=""><span>64</span></div>
+          <div class="mini"><img src="options/peak-512.png" width="128" height="128" alt=""><span>128</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="opt">
+      <div class="opt-icon"><img src="options/pulse-512.png" alt="Pulse"></div>
+      <div class="opt-meta">
+        <div class="opt-head">
+          <h2 class="opt-name">Pulso</h2>
+          <span class="opt-id">id: pulse</span>
+        </div>
+        <p class="opt-desc">
+          Trazo de ECG con un spike grande hacia arriba y un punto verde al final.
+          Lee como salud, ritmo, vida. Recordatorio constante de que la app monitoriza tu cuerpo.
+        </p>
+        <div class="opt-sizes">
+          <span class="opt-sizes-lbl">Tamaños</span>
+          <div class="mini"><img src="options/pulse-32.png" width="32" height="32" alt=""><span>32 (favicon)</span></div>
+          <div class="mini"><img src="options/pulse-512.png" width="64" height="64" alt=""><span>64</span></div>
+          <div class="mini"><img src="options/pulse-512.png" width="128" height="128" alt=""><span>128</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="opt">
+      <div class="opt-icon"><img src="options/target-512.png" alt="Target"></div>
+      <div class="opt-meta">
+        <div class="opt-head">
+          <h2 class="opt-name">Diana</h2>
+          <span class="opt-id">id: target</span>
+        </div>
+        <p class="opt-desc">
+          Tres anillos concéntricos con una flecha verde clavada fuera del centro.
+          Habla de objetivo, foco, intención. La asimetría de la flecha le da carácter.
+        </p>
+        <div class="opt-sizes">
+          <span class="opt-sizes-lbl">Tamaños</span>
+          <div class="mini"><img src="options/target-32.png" width="32" height="32" alt=""><span>32 (favicon)</span></div>
+          <div class="mini"><img src="options/target-512.png" width="64" height="64" alt=""><span>64</span></div>
+          <div class="mini"><img src="options/target-512.png" width="128" height="128" alt=""><span>128</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="opt">
+      <div class="opt-icon"><img src="options/arc-512.png" alt="Arc"></div>
+      <div class="opt-meta">
+        <div class="opt-head">
+          <h2 class="opt-name">Trayectoria</h2>
+          <span class="opt-id">id: arc</span>
+        </div>
+        <p class="opt-desc">
+          Un arco que sale de un punto apagado abajo a la izquierda y termina en un destino
+          verde arriba a la derecha. El gesto más minimalista de los cinco: progreso puro.
+        </p>
+        <div class="opt-sizes">
+          <span class="opt-sizes-lbl">Tamaños</span>
+          <div class="mini"><img src="options/arc-32.png" width="32" height="32" alt=""><span>32 (favicon)</span></div>
+          <div class="mini"><img src="options/arc-512.png" width="64" height="64" alt=""><span>64</span></div>
+          <div class="mini"><img src="options/arc-512.png" width="128" height="128" alt=""><span>128</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <strong>Cómo elegir.</strong> Mírate sobre todo el preview a 32px (la versión más
+      hostil — favicon de pestaña, lista de apps en móvil) y la versión a 64–128px (la
+      que más vas a ver al instalar la PWA). Dime el <code>id</code> de la que prefieras
+      y la pongo como icono oficial. Si quieres mezcla (por ejemplo "peak pero con la
+      paleta del sprout") también vale, lo ajusto.
+    </div>
+
+    <p class="footer" style="margin-top:16px">
+      Volver a la app: <a href="/">evolvea.pages.dev</a>
+    </p>
+  </div>
+</body>
+</html>

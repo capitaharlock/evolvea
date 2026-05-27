@@ -1,0 +1,2418 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
+  <title>Evolvea</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#0b0d10">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Evolvea">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=93">
+  <link rel="alternate icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=93">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch.png?v=93">
+  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=93">
+  <link rel="stylesheet" href="/css/app.css?v=93">
+</head>
+<body x-data="app">
+  <!-- Pull-to-refresh indicator -->
+  <div class="pull-indicator" :class="{ active: pull.active || refreshing }"
+       :style="`height:${refreshing ? 50 : pull.dy}px; opacity:${(pull.dy/80) || (refreshing?1:0)}`">
+    <div class="spinner" :class="{ ready: pull.dy >= 56 || refreshing }"></div>
+  </div>
+
+  <main class="screen">
+
+    <!-- ONBOARDING (primera vez) -->
+    <section x-show="view === 'onboarding'" class="view onboarding-view" x-cloak>
+      <div class="onboard-hero">
+        <div class="onboard-emoji">🚴</div>
+        <h1 class="onboard-title">Evolvea</h1>
+        <p class="onboard-sub muted">
+          Para que la app funcione bien, necesita estos permisos.
+          Solo te los pedimos una vez.
+        </p>
+      </div>
+      <div class="onboard-list">
+        <div class="onboard-row" :class="'perm-' + onboarding.gps">
+          <span class="onboard-ico">📍</span>
+          <div class="onboard-text">
+            <div class="onboard-name">Ubicación (GPS)</div>
+            <div class="muted small">Para registrar rutas de bici, segmentos y velocidad.</div>
+          </div>
+          <span class="onboard-state" x-text="onboarding.gps === 'granted' ? '✓' : onboarding.gps === 'denied' ? '✕' : '·'"></span>
+        </div>
+        <div class="onboard-row" :class="'perm-' + onboarding.cam">
+          <span class="onboard-ico">📷</span>
+          <div class="onboard-text">
+            <div class="onboard-name">Cámara</div>
+            <div class="muted small">Para fotografiar comidas y analizar las calorías.</div>
+          </div>
+          <span class="onboard-state" x-text="onboarding.cam === 'granted' ? '✓' : onboarding.cam === 'denied' ? '✕' : '·'"></span>
+        </div>
+        <div class="onboard-row" :class="'perm-' + onboarding.mic">
+          <span class="onboard-ico">🎙</span>
+          <div class="onboard-text">
+            <div class="onboard-name">Micrófono</div>
+            <div class="muted small">Para dictar comidas o entrenos por voz.</div>
+          </div>
+          <span class="onboard-state" x-text="onboarding.mic === 'granted' ? '✓' : onboarding.mic === 'denied' ? '✕' : '·'"></span>
+        </div>
+        <div class="onboard-row" :class="'perm-' + onboarding.notif">
+          <span class="onboard-ico">🔔</span>
+          <div class="onboard-text">
+            <div class="onboard-name">Notificaciones</div>
+            <div class="muted small">Para avisarte del coach IA y recordatorios.</div>
+          </div>
+          <span class="onboard-state" x-text="onboarding.notif === 'granted' ? '✓' : onboarding.notif === 'denied' ? '✕' : '·'"></span>
+        </div>
+      </div>
+      <div class="onboard-actions">
+        <button class="cta-train onboard-primary"
+                @click="requestAllPermissions()"
+                :disabled="onboarding.requesting">
+          <span x-text="onboarding.requesting ? '⏳ Pidiendo permisos…' : '✓ Conceder permisos'"></span>
+        </button>
+        <button class="secondary onboard-skip" @click="finishOnboarding()">
+          <span x-text="(onboarding.gps === 'granted' || onboarding.cam === 'granted') ? 'Continuar' : 'Saltar por ahora'"></span>
+        </button>
+      </div>
+      <p class="muted small onboard-foot">
+        Puedes cambiarlos cuando quieras en Ajustes → Permisos.
+      </p>
+    </section>
+
+    <!-- HOME -->
+    <section x-show="view === 'home'" class="view">
+      <header class="topbar">
+        <div>
+          <h2 x-text="greeting"></h2>
+          <div class="muted small" x-text="todayLong"></div>
+        </div>
+        <div class="topbar-actions">
+          <button class="link-btn" :class="{ syncing: syncing }" @click="syncGarmin()" :disabled="syncing" aria-label="sincronizar Garmin" title="Sincronizar Garmin">
+            <span x-text="syncing ? '⟳' : '↻'"></span>
+          </button>
+          <button class="link-btn" @click="view = 'settings'" aria-label="ajustes">⚙</button>
+        </div>
+      </header>
+
+      <!-- Pill HR siempre visible si pulsera conectada por BLE -->
+      <div class="hr-pill live" x-show="ble.connected && ble.bpm" style="margin: 0 auto 12px">
+        <span class="hr-icon">♥</span>
+        <strong x-text="ble.bpm"></strong>
+        <span class="muted small">bpm · live</span>
+      </div>
+
+      <div class="card pending" x-show="pendingMeals.length > 0">
+        <div class="spinner"></div>
+        <div>
+          <div>Analizando comida…</div>
+          <div class="muted small">El resumen aparecerá en unos segundos</div>
+        </div>
+      </div>
+
+      <!-- Skeleton mientras carga -->
+      <div class="two-col" x-show="!loaded">
+        <div class="col skel"><div class="skel-line w50"></div><div class="skel-line w70 big"></div><div class="skel-line w40"></div></div>
+        <div class="col skel"><div class="skel-line w50"></div><div class="skel-line w70 big"></div><div class="skel-line w40"></div></div>
+      </div>
+
+      <!-- DOS COLUMNAS: GASTO / INGESTA -->
+      <div class="two-col" x-show="loaded">
+
+        <!-- GASTO (real Garmin, sin inferir) -->
+        <div class="col gasto" :class="{ 'col-fresh': hasFreshGarmin }">
+          <div class="col-label">Gasto</div>
+          <div class="col-big">
+            <template x-if="stats.kcal_burned">
+              <span><span x-num="stats.kcal_burned"></span><span class="col-unit">kcal</span></span>
+            </template>
+            <template x-if="!stats.kcal_burned">
+              <span class="muted">—</span>
+            </template>
+          </div>
+          <div class="col-sub" x-show="stats.kcal_burned">
+            <span class="real-dot" :class="{ pulse: hasFreshGarmin }"></span>
+            <span x-text="hasFreshGarmin ? 'Garmin · live' : 'Garmin'"></span>
+          </div>
+          <div class="col-sub muted" x-show="!stats.kcal_burned">
+            <span x-text="avgBurnedRecent ? `media 7d ${Math.round(avgBurnedRecent)}` : 'sincroniza Garmin'"></span>
+          </div>
+
+          <div class="col-mini">
+            <div><span class="metric-label">Pasos</span><strong x-text="stats.steps || '–'"></strong></div>
+            <div><span class="metric-label">Min. int.</span><strong x-text="stats.intensity_minutes || '–'"></strong></div>
+            <div><span class="metric-label">Entrenos</span><strong x-text="todayWorkouts.length"></strong></div>
+          </div>
+        </div>
+
+        <!-- INGESTA -->
+        <div class="col ingesta">
+          <div class="col-label">Ingesta</div>
+          <div class="col-big">
+            <span x-num="stats.kcal_in"></span><span class="col-unit">kcal</span>
+          </div>
+          <div class="col-sub">
+            objetivo <span x-text="targets.calories"></span>
+          </div>
+          <div class="bar" style="margin-top:8px"><div class="bar-fill" :style="`width:${pct(stats.kcal_in, targets.calories)}%`"></div></div>
+
+          <div class="col-mini">
+            <div>
+              <span class="metric-label">Proteína</span>
+              <strong><span x-text="Math.round(stats.protein_g)"></span>/<span x-text="targets.protein_g"></span>g</strong>
+            </div>
+            <div><span class="metric-label">Carbs</span><strong x-text="Math.round(stats.carbs_g) + 'g'"></strong></div>
+            <div><span class="metric-label">Grasa</span><strong x-text="Math.round(stats.fat_g) + 'g'"></strong></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- BALANCE / SUPERÁVIT (solo si tenemos quemadas reales) -->
+      <div class="card balance" x-show="stats.kcal_burned">
+        <div class="metric-label">Superávit real (ingesta − gasto)</div>
+        <div class="metric-big">
+          <span :class="realSurplus >= 0 ? 'positive' : 'negative'"
+                x-text="(realSurplus >= 0 ? '+' : '') + Math.round(realSurplus)"></span>
+          <span class="muted small">kcal</span>
+        </div>
+        <div class="muted small" x-text="realSurplusHint"></div>
+      </div>
+      <div class="card balance muted-card" x-show="!stats.kcal_burned">
+        <div class="metric-label">Superávit estimado</div>
+        <div class="metric-big muted">—</div>
+        <div class="muted small">Sincroniza Garmin para ver superávit real</div>
+      </div>
+
+      <!-- SUEÑO / RECUPERACIÓN -->
+      <div class="card sleep" x-show="stats.sleep_minutes">
+        <div class="sleep-head">
+          <div>
+            <div class="metric-label">Sueño anoche</div>
+            <div class="metric-big" x-text="formatSleep(stats.sleep_minutes)"></div>
+          </div>
+          <div class="recovery-badge" :class="recoveryClass" x-text="recoveryLabel"></div>
+        </div>
+        <div class="muted small" x-text="recoveryHint"></div>
+      </div>
+
+      <!-- Botón cuadrado: Coach nutricional (lanza vista full-screen con cámara) -->
+      <button class="home-coach-tile" x-show="loaded" @click="openCoach()" aria-label="Coach nutricional">
+        <span class="home-coach-icon" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 14h22a1 1 0 0 1 1 1v1a10 10 0 0 1-10 10h-4A10 10 0 0 1 4 16v-1a1 1 0 0 1 1-1z"/>
+            <path d="M9 14V9a2 2 0 0 1 2-2h0"/>
+            <path d="M14 14V8a2 2 0 0 1 2-2h0"/>
+            <path d="M19 14v-5a2 2 0 0 1 2-2h0"/>
+            <path d="M3 28h26"/>
+            <circle cx="24" cy="6" r="1.2" fill="currentColor"/>
+            <circle cx="27" cy="9" r="0.7" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="home-coach-text">
+          <span class="home-coach-title">Coach nutricional</span>
+          <span class="home-coach-sub">Foto a la carta y te digo qué pedir</span>
+        </span>
+        <span class="home-coach-chev" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 6l6 6-6 6"/>
+          </svg>
+        </span>
+      </button>
+
+      <!-- Separador entre métricas del día y el resto -->
+      <div class="home-divider" x-show="loaded"></div>
+
+      <!-- TENDENCIAS (ocultas — código preservado por si lo recuperamos) -->
+      <div x-show="false">
+
+      <!-- TENDENCIAS -->
+      <div class="trend-grid" x-show="loaded">
+        <!-- Peso 30d -->
+        <div class="card trend">
+          <div class="trend-head">
+            <span class="trend-label">Peso · 30d</span>
+            <span class="trend-delta" x-show="weightSpark.last != null"
+                  :class="{ positive: (weightSpark.delta || 0) >= 0, negative: (weightSpark.delta || 0) < 0 }"
+                  x-text="weightSpark.delta != null ? ((weightSpark.delta >= 0 ? '+' : '') + weightSpark.delta + ' kg') : ''"></span>
+          </div>
+          <div class="trend-value" x-text="weightSpark.last != null ? weightSpark.last.toFixed(1) + ' kg' : '—'"></div>
+          <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" x-show="weightSpark.path">
+            <path :d="weightSpark.path" fill="none" stroke="url(#spark-weight)" stroke-width="2" stroke-linejoin="round" />
+            <defs>
+              <linearGradient id="spark-weight" x1="0" x2="1" y1="0" y2="0">
+                <stop offset="0%" stop-color="#4dd0a8"/><stop offset="100%" stop-color="#6ea8ff"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <div class="trend-empty muted small" x-show="!weightSpark.path">Anota peso para ver tendencia</div>
+        </div>
+
+        <!-- Kcal in 7d -->
+        <div class="card trend">
+          <div class="trend-head">
+            <span class="trend-label">Ingesta · 7d</span>
+            <span class="trend-delta" x-text="kcalInSpark.avg ? Math.round(kcalInSpark.avg) + ' kcal media' : ''"></span>
+          </div>
+          <div class="trend-value" x-text="kcalInSpark.last ? kcalInSpark.last + ' kcal' : '—'"></div>
+          <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" x-show="kcalInSpark.bars.length">
+            <template x-for="(b, i) in kcalInSpark.bars" :key="i">
+              <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="1" fill="#6ea8ff"></rect>
+            </template>
+            <line x1="0" :y1="kcalInSpark.target ? Math.max(0, 28 - (kcalInSpark.target / kcalInSpark.max) * 28) : 0"
+                  x2="100" :y2="kcalInSpark.target ? Math.max(0, 28 - (kcalInSpark.target / kcalInSpark.max) * 28) : 0"
+                  stroke="#ff7a45" stroke-width="0.6" stroke-dasharray="2 2"
+                  x-show="kcalInSpark.target && kcalInSpark.target < kcalInSpark.max"></line>
+          </svg>
+          <div class="trend-empty muted small" x-show="!kcalInSpark.bars.length">Sin datos</div>
+        </div>
+
+        <!-- Kcal burned 7d -->
+        <div class="card trend">
+          <div class="trend-head">
+            <span class="trend-label">Gasto · 7d</span>
+            <span class="trend-delta" x-text="kcalBurnedSpark.avg ? Math.round(kcalBurnedSpark.avg) + ' kcal media' : ''"></span>
+          </div>
+          <div class="trend-value" x-text="kcalBurnedSpark.last ? kcalBurnedSpark.last + ' kcal' : '—'"></div>
+          <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" x-show="kcalBurnedSpark.bars.length">
+            <template x-for="(b, i) in kcalBurnedSpark.bars" :key="i">
+              <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="1" fill="#4dd0a8"></rect>
+            </template>
+          </svg>
+          <div class="trend-empty muted small" x-show="!kcalBurnedSpark.bars.length || kcalBurnedSpark.max === 0">Sincroniza Garmin</div>
+        </div>
+
+        <!-- Volumen gym (sesiones por semana, 4 semanas) -->
+        <div class="card trend">
+          <div class="trend-head">
+            <span class="trend-label">Gym · 4 sem</span>
+            <span class="trend-delta" x-text="weeklyGymSpark.total + ' sesiones'"></span>
+          </div>
+          <div class="trend-value" x-text="weeklyGymSpark.last + ' esta semana'"></div>
+          <svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" x-show="weeklyGymSpark.max > 0">
+            <template x-for="(b, i) in weeklyGymSpark.bars" :key="i">
+              <rect :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="1" fill="#ff7a45"></rect>
+            </template>
+          </svg>
+          <div class="trend-empty muted small" x-show="!weeklyGymSpark.max">Sin entrenos registrados</div>
+        </div>
+      </div>
+
+      <!-- Última sync Garmin -->
+      <div class="garmin-status">
+        <span class="muted small" x-text="garminStatusText"></span>
+        <button class="link-btn small-link" @click="syncGarmin()" :disabled="syncing">
+          <span x-text="syncing ? 'Sincronizando…' : 'Sincronizar ahora'"></span>
+        </button>
+      </div>
+
+      </div><!-- /home details -->
+
+      <!--
+        REGLA: home page LOCKED. Solo Gasto/Ingesta + Superávit.
+        Cualquier otra cosa (Hoy te toca, accesos rápidos, pasos, etc.) solo
+        si el usuario lo pide explícitamente. Bloques anteriores conservados
+        debajo comentados por si los recuperamos en el futuro.
+      -->
+      <!--
+      <div class="card today-plan" x-show="loaded">
+        ... (Hoy te toca · entreno del día · botón Entrenar) ...
+      </div>
+      <div class="quick-actions" x-show="loaded">
+        ... (Capturar comida · Anotar peso · Conectar pulsera · Sync Garmin) ...
+      </div>
+      -->
+    </section>
+
+    <!-- COMER -->
+    <section x-show="view === 'camera'" class="view">
+      <header class="topbar">
+        <h2>Nutrición</h2>
+        <div class="muted small" x-text="todayLong"></div>
+      </header>
+
+      <!-- Resumen mínimo del día: kcal + progress bar + macros, una sola card limpia -->
+      <div class="card nut-summary" :class="{ 'is-processing': hasPendingMeals }" x-show="loaded">
+        <div class="nut-sum-top">
+          <div class="nut-sum-label muted small">
+            <span x-text="hasPendingMeals ? '⏳ Procesando ' + pendingCount + ' comida(s)…' : 'Hoy'"></span>
+          </div>
+          <div class="nut-sum-kcal" :class="{ blink: hasPendingMeals }">
+            <strong x-text="Math.round(todayTotals.calories)"></strong>
+            <span class="muted small">/ <span x-text="targets.calories || '—'"></span> kcal</span>
+          </div>
+        </div>
+        <div class="nut-sum-bar">
+          <div class="nut-sum-bar-fill"
+               :style="`width:${Math.min(100, Math.round((todayTotals.calories / (targets.calories || 1)) * 100))}%`"></div>
+        </div>
+        <div class="nut-sum-macros">
+          <span class="sum-mac sum-mac-prot"><strong x-text="Math.round(todayTotals.protein_g)"></strong>g de proteína</span>
+          <span class="sum-mac sum-mac-carb"><strong x-text="Math.round(todayTotals.carbs_g)"></strong>g de carbohidrato</span>
+          <span class="sum-mac sum-mac-fat"><strong x-text="Math.round(todayTotals.fat_g)"></strong>g de grasa</span>
+        </div>
+      </div>
+
+      <!-- Sub-tabs: Registrar | Evaluación (Coach vive en su propia vista, lanzada desde Inicio) -->
+      <div class="subtabs subtabs-2">
+        <button :class="{active: camTab === 'capture'}" @click="camTab = 'capture'">
+          <svg class="subtab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+            <circle cx="12" cy="13" r="4"/>
+          </svg>
+          <span>Registrar</span>
+        </button>
+        <button :class="{active: camTab === 'evaluation'}" @click="camTab = 'evaluation'; loadNutritionEval()">
+          <svg class="subtab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19V5"/>
+            <path d="M4 19h16"/>
+            <path d="M8 16v-5"/>
+            <path d="M12 16V8"/>
+            <path d="M16 16v-3"/>
+          </svg>
+          <span>Evaluación</span>
+        </button>
+      </div>
+
+      <!-- ============= CAPTURAR (mobile: stack · desktop: 2 cols form|log) ============= -->
+      <div x-show="camTab === 'capture'" class="capture-tab capture-grid">
+        <div class="cap-form-col">
+
+        <!-- Hero: área cámara 50vh con todos los estados in-place -->
+        <div class="capture-area" :class="`state-${cam.state}`" @click="cam.state === 'idle' && openCamera()">
+
+          <!-- IDLE -->
+          <div x-show="cam.state === 'idle'" class="capture-idle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="capture-icon">
+              <path d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+            <div>Tocar para activar cámara</div>
+            <label class="capture-fallback muted small">
+              <input type="file" accept="image/*" capture="environment" @change="onPhoto($event)" hidden>
+              o subir desde galería
+            </label>
+          </div>
+
+          <!-- STREAMING (video live) -->
+          <video x-ref="video" x-show="cam.state === 'streaming'" autoplay playsinline muted class="capture-video"></video>
+          <button type="button" x-show="cam.state === 'streaming'" class="capture-shutter" @click="capturePhoto()" aria-label="capturar"></button>
+
+          <!-- PREVIEW / ANALYZING / RESULT (foto + overlay) -->
+          <img :src="cam.preview" x-show="cam.preview && cam.state !== 'streaming' && cam.state !== 'idle'" class="capture-photo">
+
+          <div x-show="cam.state === 'analyzing'" class="capture-overlay-bottom">
+            <div class="spinner"></div>
+            <span>Analizando…</span>
+          </div>
+
+          <!-- Botón cerrar (X) en preview -->
+          <button type="button" x-show="cam.state === 'preview'"
+                  class="capture-close" @click.stop="resetCamera()" aria-label="cerrar foto">×</button>
+          <div x-show="cam.state === 'preview'" class="capture-badge">📷 Foto lista</div>
+        </div>
+
+        <!-- Input: texto + mic + botón guardar, todo alineado -->
+        <div class="nut-input-row">
+          <textarea rows="2" x-model="textInput" class="nut-textarea"
+            :placeholder="audio.recording ? '🎙 Escuchando… pulsa el micro para parar' : (cam.preview ? 'Añade contexto opcional («la mitad», etc.)' : 'Describe la comida o dicta con el micro…')"></textarea>
+          <button type="button" class="nut-mic-btn" :class="{ recording: audio.recording }"
+                  @click="toggleMic()" x-show="audio.supported"
+                  :title="audio.recording ? 'Detener micro' : 'Dictar comida'">
+            <span x-text="audio.recording ? '⏹' : '🎙'" style="pointer-events:none"></span>
+          </button>
+        </div>
+
+        <!-- Acciones: cancelar (izquierda) + guardar (derecha) -->
+        <div class="nut-actions">
+          <button type="button" class="nut-cancel-btn"
+                  @click="_resetCaptureUI()"
+                  x-show="cam.preview || textInput.trim()"
+                  :disabled="cam.saving">
+            ✕ Cancelar
+          </button>
+          <button type="button" class="nut-save-btn" @click="captureMeal()"
+                  :disabled="(!cam.preview && !textInput.trim()) || cam.saving">
+            <span x-text="cam.saving ? '⏳ Guardando…' : '✓ Guardar comida'"></span>
+          </button>
+        </div>
+        <p class="muted small nut-help">
+          Procesamos la foto / texto en segundo plano. Puedes seguir grabando más comidas sin esperar.
+        </p>
+
+        <p class="error" x-show="cam.error" x-text="cam.error"></p>
+        <p class="muted small" x-show="audio.error" x-text="audio.error"></p>
+
+        </div><!-- /cap-form-col -->
+
+        <!-- Columna derecha (desktop) / debajo del form (mobile): hilo del día -->
+        <aside class="cap-log-col" x-show="loaded">
+          <div class="cap-log-head">
+            <h3>Hoy · <span x-text="todayMealsReversed.length"></span> <span class="muted small">comida(s)</span></h3>
+            <span class="muted small pending-pill" x-show="hasPendingMeals">⏳ <span x-text="pendingCount"></span> procesando…</span>
+          </div>
+          <ul class="cap-log-list">
+            <template x-for="m in todayMealsReversed" :key="m.id">
+              <li class="cap-log-row" :class="{ 'pending': m.status === 'pending', 'failed': m.status === 'failed' }">
+                <div class="cap-log-row-main">
+                  <div class="cap-log-time" x-text="formatTime(m.eaten_at)"></div>
+                  <div class="cap-log-body">
+                    <div class="cap-log-desc" x-text="m.description || 'Comida'"></div>
+                    <div class="cap-log-macros" x-show="m.status !== 'pending' && m.calories > 0">
+                      <span class="mac mac-prot"><strong x-text="Math.round(m.protein_g)"></strong>g</span>
+                      <span class="mac mac-carb"><strong x-text="Math.round(m.carbs_g)"></strong>g</span>
+                      <span class="mac mac-fat"><strong x-text="Math.round(m.fat_g)"></strong>g</span>
+                    </div>
+                  </div>
+                  <div class="cap-log-kcal">
+                    <strong x-text="Math.round(m.calories)"></strong>
+                    <span class="muted small">kcal</span>
+                  </div>
+                  <div class="cap-log-actions">
+                    <button class="link-btn" x-show="m.status === 'failed'" @click="retryMeal(m.id)" title="Reintentar">🔁</button>
+                    <button class="link-btn danger" @click="deleteMeal(m.id)" title="Borrar">🗑</button>
+                  </div>
+                </div>
+                <!-- Barra de calidad nutricional por comida -->
+                <div class="cap-log-quality" x-show="m.status !== 'pending' && m.calories > 0">
+                  <div class="quality-bar">
+                    <div class="quality-bar-fill" :class="ratingForMeal(m)"
+                         :style="`width:${mealKcalPct(m)}%`"></div>
+                  </div>
+                </div>
+              </li>
+            </template>
+            <li class="cap-log-empty muted small" x-show="todayMealsReversed.length === 0">
+              Aún no has registrado comidas hoy. Empieza con una foto o describe lo que has comido.
+            </li>
+          </ul>
+        </aside>
+      </div>
+
+      <!-- ============= HOY (legacy — oculto, sigue en código por si lo recuperamos) ============= -->
+      <div x-show="false" class="nut-hoy-tab">
+
+        <!-- Calidad del día: card grande con score + componentes -->
+        <div class="card nut-quality-card" x-show="todayMealsReversed.length > 0">
+          <div class="nut-quality-head">
+            <div>
+              <h3 style="margin:0">Calidad del día</h3>
+              <div class="muted small" x-text="nutQualityClass === 'good' ? 'Vas muy bien' : nutQualityClass === 'ok' ? 'Decente, puedes mejorar' : 'Lejos de un día equilibrado'"></div>
+            </div>
+            <div class="nut-score" :class="'score-' + nutQualityClass">
+              <div class="nut-score-num" x-text="nutScore != null ? nutScore : '—'"></div>
+              <div class="nut-score-lbl">/100</div>
+            </div>
+          </div>
+          <!-- Componentes de dieta saludable: grid uniforme -->
+          <div class="nut-components-grid">
+            <template x-for="c in dietComponentsList" :key="c.key">
+              <div class="nut-comp" :class="c.present ? 'on' : 'off'">
+                <div class="nut-comp-ico" x-text="c.icon"></div>
+                <div class="nut-comp-lbl" x-text="c.label"></div>
+                <div class="nut-comp-state" x-text="c.present ? '✓' : '—'"></div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- Totales (kcal + macros) en una card propia -->
+        <div class="card nut-totals-card" x-show="todayMealsReversed.length > 0">
+          <h3 style="margin:0 0 10px">Totales</h3>
+          <div class="nut-totals-grid">
+            <div class="nut-t-cell">
+              <div class="nut-t-lbl">KCAL</div>
+              <div class="nut-t-val"><span x-text="Math.round(todayTotals.calories)"></span></div>
+              <div class="nut-t-tgt muted small">/ <span x-text="targets.calories || '—'"></span></div>
+            </div>
+            <div class="nut-t-cell">
+              <div class="nut-t-lbl">PROTEÍNA</div>
+              <div class="nut-t-val"><span x-text="Math.round(todayTotals.protein_g)"></span><span class="rs-unit">g</span></div>
+              <div class="nut-t-tgt muted small">/ <span x-text="targets.protein_g || '—'"></span>g</div>
+            </div>
+            <div class="nut-t-cell">
+              <div class="nut-t-lbl">CARBS</div>
+              <div class="nut-t-val"><span x-text="Math.round(todayTotals.carbs_g)"></span><span class="rs-unit">g</span></div>
+              <div class="nut-t-tgt muted small">·</div>
+            </div>
+            <div class="nut-t-cell">
+              <div class="nut-t-lbl">GRASA</div>
+              <div class="nut-t-val"><span x-text="Math.round(todayTotals.fat_g)"></span><span class="rs-unit">g</span></div>
+              <div class="nut-t-tgt muted small">·</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Lista de comidas con score por comida -->
+        <h3 class="nut-list-h" x-show="todayMealsReversed.length > 0">Comidas registradas</h3>
+        <ul class="meals-list" x-show="todayMealsReversed.length > 0">
+          <template x-for="m in todayMealsReversed" :key="m.id">
+            <li class="meal-card" :class="{ 'meal-pending': m.status === 'pending', 'meal-failed': m.status === 'failed' }">
+              <div class="meal-row" @click="expandedMeal = expandedMeal === m.id ? null : m.id">
+                <div class="meal-time" x-text="formatTime(m.eaten_at)"></div>
+                <div class="meal-body">
+                  <div class="meal-desc" x-text="m.description || 'Comida'"></div>
+                  <div class="meal-bar" x-show="m.status !== 'pending'">
+                    <div class="meal-bar-fill" :class="ratingForMeal(m)" :style="`width:${mealKcalPct(m)}%`"></div>
+                  </div>
+                </div>
+                <div class="meal-kcal">
+                  <strong x-text="Math.round(m.calories)"></strong>
+                  <span class="muted small">kcal</span>
+                </div>
+                <div class="meal-actions">
+                  <button class="link-btn" x-show="m.status === 'failed'" @click.stop="retryMeal(m.id)" title="Reintentar">🔁</button>
+                  <button class="link-btn danger" @click.stop="deleteMeal(m.id); expandedMeal = null" title="Borrar">🗑</button>
+                </div>
+              </div>
+              <div class="meal-detail" x-show="expandedMeal === m.id">
+                <div class="result-totals">
+                  <div><strong x-text="Math.round(m.calories)"></strong><span class="muted small"> kcal</span></div>
+                  <div><strong x-text="Math.round(m.protein_g)"></strong><span class="muted small">P</span></div>
+                  <div><strong x-text="Math.round(m.carbs_g)"></strong><span class="muted small">C</span></div>
+                  <div><strong x-text="Math.round(m.fat_g)"></strong><span class="muted small">G</span></div>
+                </div>
+                <ul x-show="ingredientsOf(m).length > 0">
+                  <template x-for="ing in ingredientsOf(m)" :key="ing.item">
+                    <li class="muted small">
+                      <span x-text="ing.item"></span> · <span x-text="ing.grams"></span>g · <span x-text="Math.round(ing.kcal)"></span> kcal
+                    </li>
+                  </template>
+                </ul>
+                <p class="muted small" x-show="notesOf(m)" x-text="notesOf(m)"></p>
+              </div>
+            </li>
+          </template>
+        </ul>
+
+        <p class="muted small" x-show="todayMealsReversed.length === 0" style="text-align:center;padding:30px">
+          Aún no has registrado comidas hoy.
+        </p>
+      </div>
+
+      <!-- ============= EVALUACIÓN ============= -->
+      <div x-show="camTab === 'evaluation'" class="evaluation-tab">
+        <!-- Card principal: última evaluación o vacío -->
+        <div class="card eval-hero" x-show="!nutEval.loading && nutEval.latest">
+          <div class="eval-head">
+            <div>
+              <div class="muted small" x-text="nutEval.latest && ('Semana ' + nutEval.latest.period_start + ' → ' + nutEval.latest.period_end)"></div>
+              <div class="eval-summary" x-text="nutEval.latest?.summary"></div>
+            </div>
+            <div class="eval-score" :class="scoreClass(nutEval.latest?.score)">
+              <div class="eval-score-num" x-text="nutEval.latest?.score ?? '—'"></div>
+              <div class="eval-score-lbl">/ 100</div>
+            </div>
+          </div>
+
+          <div class="eval-section" x-show="(nutEval.latest?.strengths || []).length">
+            <div class="eval-section-label">✓ Lo que va bien</div>
+            <ul class="eval-list good">
+              <template x-for="s in (nutEval.latest?.strengths || [])" :key="s">
+                <li x-text="s"></li>
+              </template>
+            </ul>
+          </div>
+
+          <div class="eval-section" x-show="(nutEval.latest?.issues || []).length">
+            <div class="eval-section-label">⚠ Problemas</div>
+            <ul class="eval-list bad">
+              <template x-for="s in (nutEval.latest?.issues || [])" :key="s">
+                <li x-text="s"></li>
+              </template>
+            </ul>
+          </div>
+
+          <div class="eval-section" x-show="(nutEval.latest?.recommendations || []).length">
+            <div class="eval-section-label">💡 Recomendaciones</div>
+            <ul class="eval-recs">
+              <template x-for="(r, i) in (nutEval.latest?.recommendations || [])" :key="i">
+                <li :class="'priority-' + (r.priority || 3)">
+                  <div class="rec-priority" x-text="r.priority === 1 ? 'Clave' : (r.priority === 2 ? 'Importante' : 'Nice')"></div>
+                  <div class="rec-action" x-text="r.action"></div>
+                  <div class="rec-why muted small" x-text="r.why"></div>
+                </li>
+              </template>
+            </ul>
+          </div>
+
+          <div class="muted small" style="margin-top:8px">
+            Evaluado: <span x-text="formatTime(nutEval.latest?.evaluated_at)"></span>
+          </div>
+        </div>
+
+        <!-- Estado vacío -->
+        <div class="card" x-show="!nutEval.loading && !nutEval.latest">
+          <h3>Aún sin evaluación</h3>
+          <p class="muted small">Pulsa el botón para que el nutricionista IA mire tus últimos 7 días y te dé puntuación + recomendaciones progresivas.</p>
+        </div>
+
+        <!-- Loading -->
+        <div class="card" x-show="nutEval.loading" style="text-align:center;padding:30px">
+          <div class="spinner" style="margin:0 auto 12px"></div>
+          <div class="muted">🤖 Analizando tu última semana…</div>
+        </div>
+
+        <button class="cta-train" @click="runNutritionEvaluation()" :disabled="nutEval.loading">
+          <span x-text="nutEval.latest ? '🤖 Re-evaluar última semana' : '🤖 Evaluar mi semana'"></span>
+        </button>
+
+        <!-- Histórico colapsable -->
+        <details class="eval-history" x-show="(nutEval.history || []).length > 1">
+          <summary>Histórico de evaluaciones (<span x-text="(nutEval.history || []).length"></span>)</summary>
+          <template x-for="e in (nutEval.history || []).slice(1)" :key="e.id">
+            <div class="eval-history-item">
+              <div class="eval-history-head">
+                <span class="muted small" x-text="e.period_start + ' → ' + e.period_end"></span>
+                <span class="eval-score-mini" :class="scoreClass(e.score)" x-text="e.score"></span>
+              </div>
+              <div class="muted small" x-text="e.summary"></div>
+            </div>
+          </template>
+        </details>
+      </div>
+    </section>
+
+    <!-- ============= COACH NUTRICIONAL (full screen, lanzado desde Inicio) ============= -->
+    <section x-show="view === 'coach'" class="view coach-view" x-cloak>
+      <header class="coach-topbar">
+        <button class="link-btn" @click="closeCoach()" aria-label="volver">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:22px;height:22px">
+            <path d="M15 6l-6 6 6 6"/>
+          </svg>
+        </button>
+        <div class="coach-title-block">
+          <h2>Coach nutricional</h2>
+          <div class="muted small" x-text="coachContextSummary"></div>
+        </div>
+        <button class="link-btn" @click="resetCoach()" aria-label="empezar de cero"
+                x-show="coach.photos.length > 0 || coach.recommendation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px">
+            <path d="M3 12a9 9 0 1 0 3-6.7"/>
+            <path d="M3 4v5h5"/>
+          </svg>
+        </button>
+      </header>
+
+      <!-- Estado SHOT: cámara + capturar -->
+      <div class="coach-stage" :class="`coach-${coach.view}`" x-show="!coach.recommendation && !coach.loading">
+
+        <!-- Cámara live -->
+        <div class="coach-camera" x-show="coach.view === 'shoot'">
+          <video x-ref="coachVideo" autoplay playsinline muted class="coach-camera-video" x-show="coach.streamOk"></video>
+          <div class="coach-camera-fallback" x-show="!coach.streamOk">
+            <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="width:48px;height:48px;opacity:.5">
+              <path d="M4 11a2 2 0 0 1 2-2h2l2-3h8l2 3h2a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>
+              <circle cx="16" cy="17" r="5"/>
+            </svg>
+            <p class="muted small" x-text="coach.error || 'Activando cámara…'"></p>
+            <label class="coach-fallback-upload">
+              <input type="file" accept="image/*" capture="environment" @change="onCoachPhoto($event)" hidden>
+              <span>Subir desde galería</span>
+            </label>
+          </div>
+
+          <!-- Strip de fotos tomadas -->
+          <div class="coach-strip" x-show="coach.photos.length > 0">
+            <template x-for="(p, i) in coach.photos" :key="i">
+              <div class="coach-strip-item">
+                <img :src="p" alt="">
+                <button class="coach-strip-rm" @click="coach.photos.splice(i,1)" aria-label="quitar">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6l-12 12"/></svg>
+                </button>
+              </div>
+            </template>
+          </div>
+
+          <!-- Shutter -->
+          <div class="coach-shutter-row">
+            <label class="coach-gallery-btn" :class="{ disabled: coach.photos.length >= 5 }">
+              <input type="file" accept="image/*" @change="onCoachPhoto($event)" hidden
+                     :disabled="coach.photos.length >= 5">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="5" width="18" height="14" rx="2"/>
+                <path d="M3 16l5-5 4 4 3-3 6 6"/>
+                <circle cx="9" cy="10" r="1.2" fill="currentColor"/>
+              </svg>
+            </label>
+            <button type="button" class="coach-shutter-btn"
+                    @click="captureCoachPhoto()"
+                    :disabled="!coach.streamOk || coach.photos.length >= 5"
+                    aria-label="capturar foto">
+              <span class="coach-shutter-inner"></span>
+            </button>
+            <button type="button" class="coach-ask-btn"
+                    @click="askNutritionCoach()"
+                    :disabled="coach.photos.length === 0 || coach.loading">
+              ¿Qué puedo comer?
+            </button>
+          </div>
+          <p class="muted small coach-shutter-hint">
+            <span x-text="coach.photos.length === 0 ? 'Apunta a la carta y captura. Puedes hacer varias fotos.' : ('Tienes ' + coach.photos.length + ' foto(s). Pulsa el botón para preguntar.')"></span>
+          </p>
+
+          <textarea x-show="coach.photos.length > 0" x-model="coach.contextText" rows="2" class="coach-ctx-textarea"
+                    placeholder="Contexto opcional: «vegetariano», «poco tiempo», «mesa con vino»…"></textarea>
+        </div>
+      </div>
+
+      <!-- Estado LOADING -->
+      <div class="coach-loading" x-show="coach.loading">
+        <div class="spinner"></div>
+        <p>Pensando qué te va mejor…</p>
+        <p class="muted small">Tengo en cuenta la hora, lo que has comido hoy y el deporte que llevas hecho.</p>
+      </div>
+
+      <!-- Estado RESULT -->
+      <div class="coach-result-stage" x-show="coach.recommendation && !coach.loading" x-cloak>
+        <div class="coach-result-card">
+          <div class="coach-result-text" x-html="coach.recommendationHtml"></div>
+        </div>
+        <div class="coach-result-photos" x-show="coach.photos.length > 0">
+          <template x-for="(p, i) in coach.photos" :key="i">
+            <img :src="p" alt="" class="coach-result-thumb">
+          </template>
+        </div>
+        <button class="coach-restart-btn" @click="resetCoach(); openCoach()">Nueva consulta</button>
+      </div>
+
+      <p class="error" x-show="coach.error && !coach.loading" x-text="coach.error"></p>
+    </section>
+
+    <!-- PESO -->
+    <section x-show="view === 'weight'" class="view">
+      <h2>Peso</h2>
+
+      <div class="card weight-input">
+        <div class="muted small weight-meta" x-show="lastWeightMeta" x-text="lastWeightMeta"></div>
+        <div class="weight-row">
+          <input type="number" step="0.1" placeholder="peso (kg)" x-model.number="weightInput">
+          <button class="weight-btn" @click="saveWeight()" :disabled="!weightInput">Registrar</button>
+        </div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="chart-head">
+          <div class="muted small">Peso · 30 días</div>
+          <div class="muted small">
+            <span x-show="weightDelta !== null" :class="weightDelta < 0 ? 'positive' : weightDelta > 0 ? 'negative' : ''">
+              <span x-text="weightDelta > 0 ? '+' : ''"></span><span x-text="weightDelta?.toFixed(1)"></span>kg
+            </span>
+          </div>
+        </div>
+        <div x-html="chartSvg" class="chart"></div>
+      </div>
+
+      <!-- Superávit por día -->
+      <div class="card chart-card">
+        <div class="chart-head">
+          <div class="muted small">Superávit diario · 30d</div>
+          <div class="muted small">
+            <span x-show="surplusAvg7d !== null" :class="surplusAvg7d >= 0 ? 'positive' : 'negative'">
+              media 7d <span x-text="(surplusAvg7d > 0 ? '+' : '') + Math.round(surplusAvg7d)"></span> kcal
+            </span>
+          </div>
+        </div>
+        <div x-html="surplusChartSvg" class="chart"></div>
+        <div class="legend muted small">
+          <span><span class="dot green"></span>superávit real</span>
+          <span><span class="dot green-soft"></span>vs objetivo</span>
+          <span><span class="dot red"></span>déficit real</span>
+          <span><span class="dot red-soft"></span>vs objetivo</span>
+        </div>
+      </div>
+
+      <!-- Calidad nutricional por día -->
+      <div class="card chart-card">
+        <div class="chart-head">
+          <div class="muted small">Calidad nutricional · 30d</div>
+        </div>
+        <div class="traffic" x-html="trafficStripHtml"></div>
+        <div class="legend muted small">
+          <span><span class="dot green"></span>buen día</span>
+          <span><span class="dot yellow"></span>aceptable</span>
+          <span><span class="dot red"></span>fuera</span>
+          <span><span class="dot gray"></span>sin datos</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============= SPORT (calendario + menu Gym / Bici) ============= -->
+    <section x-show="view === 'sport' && sportSub === 'menu'" class="view">
+      <header class="topbar">
+        <h2>Sport</h2>
+        <button class="link-btn" @click="view = 'settings'" aria-label="ajustes">⚙</button>
+      </header>
+
+      <!-- Sesión activa abierta -->
+      <div class="card resume-banner" x-show="gym.activeSession">
+        <div>
+          <div class="resume-title">⏸ Tienes un entreno en curso</div>
+          <div class="muted small"
+               x-text="gym.activeSession ? (gym.activeSession.day_key + ' · iniciado ' + new Date(gym.activeSession.started_at + 'Z').toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'})) : ''"></div>
+        </div>
+        <div class="resume-actions">
+          <button class="cta-train" @click="sportSub = 'gym'; resumeActiveSession()">▶ Continuar</button>
+          <button class="secondary" @click="finalizeActiveSession()">■ Finalizar aquí</button>
+          <button class="link-btn danger" @click="discardActiveSession()">🗑 Descartar</button>
+        </div>
+      </div>
+
+      <!-- Calendario mes actual -->
+      <div class="card calendar-card" x-show="gym.active">
+        <div class="cal-head">
+          <button class="link-btn" @click="changeMonth(-1)">‹</button>
+          <strong x-text="gym.calendarLabel"></strong>
+          <button class="link-btn" @click="changeMonth(1)">›</button>
+        </div>
+        <div class="cal-dow">
+          <span>L</span><span>M</span><span>X</span><span>J</span><span>V</span><span>S</span><span>D</span>
+        </div>
+        <div class="cal-grid">
+          <template x-for="cell in gym.calendarCells" :key="cell.k">
+            <div class="cal-cell" :class="[cell.cls, gym.selectedDay?.date === cell.k && 'selected']" @click="selectDay(cell)">
+              <span x-text="cell.day"></span>
+              <span class="cal-mark"
+                x-show="cell.session || cell.plan"
+                :title="cell.session?.day_key || cell.plan?.day_key || cell.plan?.type"></span>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <!-- Detalle del día seleccionado -->
+      <div class="card day-detail" x-show="gym.selectedDay">
+        <div class="day-detail-head">
+          <div>
+            <div class="day-detail-bigtitle"
+                 x-text="gym.selectedDay && new Date(gym.selectedDay.date + 'T00:00').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })"></div>
+            <div class="muted small"
+                 x-text="((gym.selectedDay?.sessions || []).length || 0) + ' actividad(es)' + (gym.selectedDay?.plan ? ' · plan: ' + (gym.selectedDay?.plan?.type || '') : '')"></div>
+          </div>
+          <button class="link-btn" title="Cerrar" @click="gym.selectedDay = null">×</button>
+        </div>
+
+        <!-- Lista de sesiones del día (mezcla gym + bici) -->
+        <ul class="day-sessions" x-show="(gym.selectedDay?.sessions || []).length > 0">
+          <template x-for="s in (gym.selectedDay?.sessions || [])" :key="s.kind + ':' + s.id">
+            <li class="day-session-row" :class="'day-session-' + s.kind">
+              <div class="day-session-ico" aria-hidden="true">
+                <template x-if="s.kind === 'cycling'">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="width:22px;height:22px">
+                    <circle cx="5.5" cy="17.5" r="3.5"/>
+                    <circle cx="18.5" cy="17.5" r="3.5"/>
+                    <path d="M5.5 17.5l4-7h6l-2-4h-3"/>
+                    <path d="M14.5 10.5l4 7"/>
+                  </svg>
+                </template>
+                <template x-if="s.kind !== 'cycling'">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="width:22px;height:22px">
+                    <rect x="2" y="9" width="3" height="6" rx="1"/>
+                    <rect x="19" y="9" width="3" height="6" rx="1"/>
+                    <rect x="5" y="10.5" width="3" height="3"/>
+                    <rect x="16" y="10.5" width="3" height="3"/>
+                    <rect x="8" y="11" width="8" height="2"/>
+                  </svg>
+                </template>
+              </div>
+              <div class="day-session-body" @click="openDaySession(s)">
+                <div class="day-session-title" x-text="daySessionTitle(s)"></div>
+                <div class="muted small" x-text="daySessionMeta(s)"></div>
+              </div>
+              <div class="day-session-actions">
+                <button type="button" class="day-session-btn"
+                        @click.stop="openDaySession(s)" title="Ver resumen">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+                </button>
+                <button type="button" class="day-session-btn danger"
+                        @click.stop="deleteDaySession(s)" title="Borrar">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 7h16"/>
+                    <path d="M9 7V4h6v3"/>
+                    <path d="M6 7l1 13h10l1-13"/>
+                  </svg>
+                </button>
+              </div>
+            </li>
+          </template>
+        </ul>
+
+        <!-- Plan del día sin sesión todavía -->
+        <div class="day-detail-plan" x-show="gym.selectedDay?.plan && (gym.selectedDay?.sessions || []).length === 0">
+          <div class="day-detail-bigtitle" x-text="dayTypeLabel(gym.selectedDay?.plan?.type, gym.selectedDay?.plan?.day_key)"></div>
+          <div class="muted small" x-text="gym.selectedDay?.plan?.reason"></div>
+        </div>
+
+        <!-- Empty state -->
+        <div class="muted small" x-show="!(gym.selectedDay?.sessions || []).length && !gym.selectedDay?.plan">
+          Sin actividad registrada ni plan para este día.
+        </div>
+
+        <button x-show="gym.selectedDay?.isToday && !(gym.selectedDay?.sessions || []).length"
+                class="cta-train" @click="goToPreview()">▶ ENTRENAR HOY</button>
+      </div>
+
+      <p class="muted small" style="margin: 16px 0 10px">Elige actividad</p>
+      <div class="sport-menu">
+        <button class="sport-card" @click="sportSub = 'gym'; loadGym()">
+          <div class="sport-ico">🏋️</div>
+          <div class="sport-name">Gimnasio</div>
+          <div class="sport-desc muted small">Entreno guiado de fuerza con plan</div>
+        </button>
+        <button class="sport-card" @click="sportSub = 'cycling'; loadCycling()">
+          <div class="sport-ico">🚴</div>
+          <div class="sport-name">Bicicleta</div>
+          <div class="sport-desc muted small">Rodar con HR + GPS + zonas</div>
+        </button>
+      </div>
+    </section>
+
+    <!-- ============= GYM ============= -->
+    <section x-show="view === 'sport' && sportSub === 'gym'" class="view">
+      <div style="margin-bottom:8px"><button class="link-btn" @click="sportSub = 'menu'" aria-label="volver">← Sport</button></div>
+
+      <!-- ONBOARDING: sin programa activo -->
+      <div x-show="gym.subview === 'onboarding'">
+        <h2>Elige programa</h2>
+        <p class="muted small">Empieza con uno. Después podremos personalizarlo a tu gimnasio.</p>
+        <div class="programs-grid">
+          <template x-for="prog in gym.programs" :key="prog.key">
+            <div class="program-card" @click="selectProgram(prog)">
+              <div class="program-image" x-text="prog.image || '💪'"></div>
+              <div class="program-name" x-text="prog.name"></div>
+              <div class="program-summary muted small" x-text="prog.summary"></div>
+              <div class="program-meta muted small">
+                <span x-text="prog.schedule.length + ' días/semana'"></span> ·
+                <span x-text="prog.level"></span>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <!-- HOME GYM: con programa activo, sin sesión (sin calendario — vive en Sport) -->
+      <div x-show="gym.subview === 'calendar'">
+        <header class="topbar">
+          <div>
+            <h2 x-text="gym.programName"></h2>
+          </div>
+        </header>
+
+        <!-- 1) HOY: nombre del día + ENTRENAR + resumen + modificar entreno hoy -->
+        <div class="card gym-today">
+          <div class="muted small">Hoy te toca</div>
+          <div class="next-day-name" x-text="gym.todayDayName"></div>
+          <button class="cta-train" @click="startSession()">▶ ENTRENAR</button>
+          <div class="muted small" style="margin-top:6px">
+            <span x-text="gym.estimatedMin"></span> min ·
+            <span x-text="gym.exerciseCount"></span> ejercicios
+          </div>
+          <div class="muted small ptloading-hint" x-show="gym.ptLoading" style="margin-top:8px">🤖 Recalculando próximos días…</div>
+
+          <!-- Resumen por grupos musculares -->
+          <div class="preview-groups" style="margin-top:14px" x-show="previewByMuscleGroup.length">
+            <template x-for="(grp, gi) in previewByMuscleGroup" :key="gi">
+              <details class="muscle-group">
+                <summary>
+                  <span class="mg-name" x-text="grp.label"></span>
+                  <span class="mg-count muted small" x-text="grp.items.length + ' ejercicios'"></span>
+                </summary>
+                <ul class="mg-list">
+                  <template x-for="b in grp.items" :key="b.key || b.name">
+                    <li class="mg-item">
+                      <div class="mg-item-title" x-text="b.name"></div>
+                      <div class="mg-item-meta muted small" x-text="previewMeta(b)"></div>
+                    </li>
+                  </template>
+                </ul>
+              </details>
+            </template>
+          </div>
+
+          <button class="secondary" style="margin-top:12px" @click="openPlanner()">
+            🤖 Modificar entreno de hoy
+          </button>
+        </div>
+
+        <!-- 2) HISTÓRICO ÚLTIMOS 7 DÍAS -->
+        <div class="card gym-history">
+          <div class="adjust-head">Últimos 7 días</div>
+          <div class="hist7">
+            <template x-for="d in last7Days" :key="d.date">
+              <div class="hist-cell" :class="['hist-' + d.cls, d.isToday && 'is-today']"
+                   :title="d.date + ' · ' + d.label">
+                <div class="hist-dow" x-text="d.dow"></div>
+                <div class="hist-emoji" x-text="d.emoji"></div>
+                <div class="hist-label" x-text="d.label"></div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- 3) PERSONAL TRAINER (programa completo) -->
+        <button class="coach-card" @click="openPlanner()">
+          <div class="coach-icon">🧠</div>
+          <div class="coach-body">
+            <div class="coach-title">Personal Trainer</div>
+            <div class="muted small">Modifica el programa completo · instrucciones permanentes</div>
+          </div>
+          <div class="coach-chev">›</div>
+        </button>
+
+        <!-- 4) CONFIGURAR MI GYM (equipo + preferencias) -->
+        <button class="coach-card" @click="gym.subview = 'config'">
+          <div class="coach-icon">🛠️</div>
+          <div class="coach-body">
+            <div class="coach-title">Configurar mi gym</div>
+            <div class="muted small">Equipamiento · ejercicios preferidos · a evitar</div>
+          </div>
+          <div class="coach-chev">›</div>
+        </button>
+
+        <!-- Registrar entreno manual (se mantiene, secundario) -->
+        <button class="manual-log-toggle" x-show="!gym.manualOpen" @click="gym.manualOpen = true">
+          ➕ Registrar un entreno manual
+        </button>
+        <div class="card manual-log" x-show="gym.manualOpen">
+          <div class="adjust-head">Registrar entreno manual</div>
+          <p class="muted small">Describe el entreno (ej: "ayer hice 4×10 press banca mancuernas 20kg, 4×10 remo 22kg, 3×12 curl 12kg"). Toca el micro para dictarlo.</p>
+          <div class="manual-log-row">
+            <textarea x-model="gym.manualText" class="prefs-textarea" placeholder="Día, ejercicios, series×reps, peso..."></textarea>
+            <button type="button" class="mic-btn" :class="{ recording: gym.manualRecording }"
+                    @click="toggleManualMic()" :title="gym.manualRecording ? 'Detener' : 'Dictar'">
+              <span x-text="gym.manualRecording ? '■' : '🎤'"></span>
+            </button>
+          </div>
+          <div style="display:flex; gap:8px; margin-top:10px">
+            <button class="secondary" @click="gym.manualOpen = false; gym.manualText = ''">Cancelar</button>
+            <button class="cta-train" style="flex:1; margin:0" @click="submitManualLog()"
+                    :disabled="gym.manualLoading || !gym.manualText?.trim()">
+              <span x-text="gym.manualLoading ? '🤖 Procesando…' : '✓ Registrar'"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- OCULTO temporalmente — sigue presente en código por si lo recuperamos -->
+        <div style="display:none" x-show="false">
+          <!-- Devices: pulsera HR + estado Garmin -->
+          <div class="card devices-card">
+            <div class="device-row" :class="{ connected: ble.connected }" @click="ble.connected ? disconnectBle() : connectBle()">
+              <span class="device-dot" :class="{ pulse: ble.connected }"></span>
+              <div class="device-text">
+                <div class="device-label">Pulsera HR</div>
+                <template x-if="ble.connected">
+                  <div class="muted small">
+                    <strong x-text="ble.device || 'Conectada'"></strong>
+                    <span x-show="ble.bpm">· ♥ <span x-text="ble.bpm"></span> bpm</span>
+                  </div>
+                </template>
+                <template x-if="!ble.connected">
+                  <div class="muted small" x-text="ble.supported ? 'Sin pulsera · toca para conectar' : 'Abre desde Bluefy para conectar'"></div>
+                </template>
+              </div>
+            </div>
+            <div class="device-row" :class="{ connected: profile.garmin_last_sync_at && !profile.garmin_last_error }" @click="syncGarmin()">
+              <span class="device-dot" :class="{ pulse: profile.garmin_last_sync_at && !profile.garmin_last_error }"></span>
+              <div class="device-text">
+                <div class="device-label">Garmin Connect</div>
+                <div class="muted small" x-text="garminStatusText"></div>
+              </div>
+              <button class="link-btn small-link" @click.stop="syncGarmin()" :disabled="syncing" x-show="profile.garmin_last_sync_at">
+                <span x-text="syncing ? '⟳' : '↻'"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CONFIG GYM: equipo + preferencias -->
+      <div x-show="gym.subview === 'config'">
+        <header class="topbar">
+          <button class="link-btn" @click="gym.subview = 'calendar'" aria-label="volver">←</button>
+          <h2>Configurar mi gym</h2>
+          <span></span>
+        </header>
+
+        <div class="card">
+          <h3>Tu gimnasio</h3>
+          <p class="muted small">Marca lo que tienes disponible. Lo usaremos para adaptar el programa.</p>
+          <div class="equip-grid">
+            <label class="equip-toggle" :class="{ active: gymEquip.dumbbells }">
+              <input type="checkbox" x-model="gymEquip.dumbbells" hidden>
+              <span class="equip-icon">🏋️</span>
+              <span class="equip-name">Mancuernas</span>
+            </label>
+            <label class="equip-toggle" :class="{ active: gymEquip.barbells }">
+              <input type="checkbox" x-model="gymEquip.barbells" hidden>
+              <span class="equip-icon">⚙️</span>
+              <span class="equip-name">Barra olímpica + discos</span>
+            </label>
+            <label class="equip-toggle" :class="{ active: gymEquip.squat_rack }">
+              <input type="checkbox" x-model="gymEquip.squat_rack" hidden>
+              <span class="equip-icon">🔲</span>
+              <span class="equip-name">Jaula / rack sentadilla</span>
+            </label>
+            <label class="equip-toggle" :class="{ active: gymEquip.adjustable_bench }">
+              <input type="checkbox" x-model="gymEquip.adjustable_bench" hidden>
+              <span class="equip-icon">📐</span>
+              <span class="equip-name">Banco regulable</span>
+            </label>
+            <label class="equip-toggle" :class="{ active: gymEquip.leg_machines }">
+              <input type="checkbox" x-model="gymEquip.leg_machines" hidden>
+              <span class="equip-icon">🦵</span>
+              <span class="equip-name">Máquinas pierna</span>
+            </label>
+            <label class="equip-toggle" :class="{ active: gymEquip.cables }">
+              <input type="checkbox" x-model="gymEquip.cables" hidden>
+              <span class="equip-icon">🔗</span>
+              <span class="equip-name">Poleas / cables</span>
+            </label>
+            <label class="equip-toggle" :class="{ active: gymEquip.cardio }">
+              <input type="checkbox" x-model="gymEquip.cardio" hidden>
+              <span class="equip-icon">🚴</span>
+              <span class="equip-name">Cardio (cinta · remo · bici)</span>
+            </label>
+            <label class="equip-toggle" :class="{ active: gymEquip.functional }">
+              <input type="checkbox" x-model="gymEquip.functional" hidden>
+              <span class="equip-icon">🤸</span>
+              <span class="equip-name">Sala funcional / crossfit</span>
+            </label>
+            <label class="equip-toggle" :class="{ active: gymEquip.pullup_bar }">
+              <input type="checkbox" x-model="gymEquip.pullup_bar" hidden>
+              <span class="equip-icon">🪜</span>
+              <span class="equip-name">Barra de dominadas</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Preferencias del gym (LLM)</h3>
+          <p class="muted small">Texto libre que el entrenador IA usará al proponer ejercicios y pesos. Inventario, estilo, ejercicios a evitar.</p>
+          <textarea x-model="profile.gym_preferences" rows="10" class="prefs-textarea"
+                    placeholder="Estilo, ejercicios preferidos, ejercicios a evitar, pesos disponibles…"></textarea>
+        </div>
+
+        <button class="cta-train" @click="saveProfile(); gym.subview = 'calendar'">✓ Guardar</button>
+      </div>
+
+      <!-- PREVIEW: resumen antes de empezar -->
+      <!-- PLANNER (Coach IA) — editor del plan de próximos días -->
+      <div x-show="gym.subview === 'planner'">
+        <header class="topbar">
+          <button class="link-btn" @click="gym.subview = 'calendar'" aria-label="volver">←</button>
+          <h2>Coach IA</h2>
+          <span style="width:40px"></span>
+        </header>
+        <p class="muted small" style="margin-bottom:14px">Próximos entrenos propuestos por la IA. Pronto podrás editarlos día a día.</p>
+        <div class="planner-list" x-show="gym.ptPlan?.length > 0">
+          <template x-for="d in gym.ptPlan" :key="d.date">
+            <div class="planner-day card">
+              <div class="planner-day-head">
+                <div>
+                  <div class="muted small" x-text="new Date(d.date + 'T00:00').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })"></div>
+                  <div class="planner-day-title" x-text="dayTypeLabel(d.type, d.day_key)"></div>
+                </div>
+                <span class="planner-tag" :class="'tag-' + d.type" x-text="d.type"></span>
+              </div>
+              <div class="muted small" x-show="d.reason" x-text="'💡 ' + d.reason"></div>
+            </div>
+          </template>
+        </div>
+        <div class="card" x-show="!gym.ptPlan?.length" style="text-align:center;padding:30px">
+          <div class="muted small">Aún no hay plan generado. Vuelve atrás y pulsa "🤖 Ajustar entreno con IA".</div>
+        </div>
+        <button class="secondary" style="margin-top:14px" @click="refreshPtPlan()" :disabled="gym.ptLoading">
+          <span x-text="gym.ptLoading ? '🤖 Pensando…' : '🤖 Regenerar plan'"></span>
+        </button>
+      </div>
+
+      <div x-show="gym.subview === 'preview'">
+        <!-- Título grande (sin header de "Resumen") -->
+        <div class="preview-hero">
+          <div class="muted small">Hoy te toca</div>
+          <h2 class="preview-day-name" x-text="gym.dayName"></h2>
+          <div class="preview-stats">
+            <span><strong x-text="gym.estimatedMin"></strong> min</span>
+            <span><strong x-text="gym.exerciseCount"></strong> ejercicios</span>
+          </div>
+        </div>
+
+        <button class="cta-train" @click="startSessionConfirmed()">▶ EMPEZAR</button>
+
+        <!-- Resumen por grupos musculares (sin calentamientos / transiciones) -->
+        <div class="preview-groups">
+          <template x-for="(grp, gi) in previewByMuscleGroup" :key="gi">
+            <details class="muscle-group" open>
+              <summary>
+                <span class="mg-name" x-text="grp.label"></span>
+                <span class="mg-count muted small" x-text="grp.items.length + ' ejercicios'"></span>
+              </summary>
+              <ul class="mg-list">
+                <template x-for="b in grp.items" :key="b.key || b.name">
+                  <li class="mg-item">
+                    <div class="mg-item-title" x-text="b.name"></div>
+                    <div class="mg-item-meta muted small" x-text="previewMeta(b)"></div>
+                  </li>
+                </template>
+              </ul>
+            </details>
+          </template>
+        </div>
+
+        <!-- Modificar entreno via LLM -->
+        <div class="card adjust-today">
+          <div class="adjust-head">Modificar el entreno de hoy</div>
+          <p class="muted small">Escribe instrucciones (ej: "reduce a 30 min", "solo 2 grupos", "hoy quiero algo de pierna", "menos ejercicios por grupo"). El LLM ajusta hoy y los próximos 2 días.</p>
+          <textarea x-model="gym.adjustInstruction" rows="3" class="prefs-textarea"
+                    placeholder="Hoy quiero..."></textarea>
+          <button class="secondary" @click="adjustTodayWorkout()" :disabled="gym.adjustLoading || !gym.adjustInstruction?.trim()">
+            <span x-text="gym.adjustLoading ? '🤖 Pensando…' : '🤖 Aplicar cambios'"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- SUMMARY: resumen de entreno pasado -->
+      <div x-show="gym.subview === 'summary'">
+        <header class="summary-head">
+          <button class="link-btn" @click="closeSessionSummary()" aria-label="atrás">←</button>
+          <strong x-text="gym.summary && new Date(gym.summary.session.started_at + 'Z').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })"></strong>
+          <span></span>
+        </header>
+
+        <div class="card summary-hero" x-show="gym.summary">
+          <div class="summary-bigtitle" x-text="dayTypeLabel('gym', gym.summary?.session?.day_key)"></div>
+          <div class="summary-stats">
+            <div class="stat">
+              <div class="stat-label">Duración</div>
+              <div class="stat-value" x-text="formatDuration(gym.summary?.session?.duration_sec)"></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Calorías</div>
+              <div class="stat-value" x-text="(gym.summary?.session?.calories ?? '—') + ' kcal'"></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Volumen</div>
+              <div class="stat-value" x-text="(gym.summary?.session?.total_volume_kg ?? 0) + ' kg'"></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Series</div>
+              <div class="stat-value" x-text="(gym.summary?.sets?.length ?? 0)"></div>
+            </div>
+          </div>
+          <div class="muted small" style="margin-top:8px"
+               x-text="'Estado: ' + (gym.summary?.session?.status === 'done' ? 'completado' : gym.summary?.session?.status)"></div>
+          <div class="muted small" x-show="gym.summary?.session?.notes"
+               x-text="'Notas: ' + gym.summary?.session?.notes"></div>
+        </div>
+
+        <div class="card" x-show="gym.summary && gym.summary.sets.length === 0">
+          <div class="muted small">No hay series registradas en este entreno.</div>
+        </div>
+
+        <div class="summary-toolbar" x-show="gym.summary">
+          <button class="secondary summary-edit-btn" @click="toggleSessionEdit()"
+                  :class="{ active: gym.editOpen }">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px">
+              <path d="M4 20h4l10-10-4-4L4 16v4z"/>
+              <path d="M13.5 6.5l4 4"/>
+            </svg>
+            <span x-text="gym.editOpen ? 'Cerrar editor' : 'Editar entreno'"></span>
+          </button>
+        </div>
+
+        <template x-for="ex in summarySetsByExercise()" :key="ex.key">
+          <div class="card summary-exercise">
+            <div class="summary-ex-head">
+              <span class="ex-label" x-text="ex.label + ')'"></span>
+              <span class="summary-ex-name" x-text="ex.name"></span>
+            </div>
+            <div class="summary-sets">
+              <template x-for="(s, i) in ex.sets" :key="s.id">
+                <div class="summary-set">
+                  <span class="summary-set-idx" x-text="s._label"></span>
+                  <span class="summary-set-reps">
+                    <strong x-text="s.reps_done ?? '—'"></strong>
+                    <span class="muted small">reps</span>
+                  </span>
+                  <span class="summary-set-w" x-show="s.weight_kg">
+                    × <strong x-text="s.weight_kg"></strong>
+                    <span class="muted small">kg</span>
+                  </span>
+                  <span class="summary-set-rir muted small" x-show="s.rir != null" x-text="'RIR ' + s.rir"></span>
+                </div>
+              </template>
+            </div>
+          </div>
+        </template>
+
+        <!-- Editor LLM -->
+        <div class="card session-editor" x-show="gym.editOpen" x-cloak>
+          <div class="editor-head">
+            <strong>Modificar con IA</strong>
+            <span class="muted small">Habla o escribe. La IA aplicará los cambios sobre las series E1, E1.1…</span>
+          </div>
+          <div class="editor-input-row">
+            <textarea x-model="gym.editText" rows="3" class="editor-textarea"
+                      placeholder='Ej: «sustituye E1 por press banca, 3 series de 10 a 50kg» · «borra el último set de E2» · «añade una serie más al final de E1 con 12kg»'></textarea>
+            <button type="button" class="editor-mic" :class="{ recording: gym.editRecording }"
+                    @click="toggleEditMic()"
+                    :title="gym.editRecording ? 'Detener dictado' : 'Dictar instrucción'"
+                    aria-label="dictar">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="3" width="6" height="12" rx="3"/>
+                <path d="M5 11a7 7 0 0 0 14 0"/>
+                <path d="M12 18v3"/>
+              </svg>
+            </button>
+          </div>
+          <div class="editor-actions">
+            <button type="button" class="secondary"
+                    @click="gym.editText = ''; gym.editError = ''; gym.editSummary = ''"
+                    x-show="gym.editText.trim()">Limpiar</button>
+            <button type="button" class="cta-train editor-apply"
+                    @click="applySessionEdit()"
+                    :disabled="gym.editLoading || !gym.editText.trim()">
+              <span x-text="gym.editLoading ? 'Aplicando…' : 'Aplicar cambios'"></span>
+            </button>
+          </div>
+          <p class="editor-error" x-show="gym.editError" x-text="gym.editError"></p>
+          <p class="editor-success" x-show="gym.editSummary && !gym.editError" x-text="gym.editSummary"></p>
+        </div>
+
+        <button class="cta-train cta-secondary" style="margin-top:16px"
+                @click="closeSessionSummary()">← Volver</button>
+        <button class="link-btn danger" style="margin-top:8px"
+                @click="deleteSessionFromSummary()">🗑 Borrar este entreno</button>
+      </div>
+
+      <!-- SESSION: sesión activa -->
+      <div x-show="gym.subview === 'session'" class="session-view">
+        <header class="session-head">
+          <button class="link-btn" @click="abortSession()" aria-label="cancelar">×</button>
+          <div>
+            <div class="muted small" x-text="gym.dayName"></div>
+            <div class="session-progress">
+              Bloque <span x-text="gym.blockIndex + 1"></span> / <span x-text="gym.totalBlocks"></span>
+            </div>
+          </div>
+          <div class="session-elapsed" x-text="gym.elapsedFmt"></div>
+        </header>
+
+        <!-- HR pill: BLE en directo -->
+        <div class="hr-pill live" x-show="ble.connected && ble.bpm">
+          <span class="hr-icon">♥</span>
+          <strong x-text="ble.bpm"></strong>
+          <span class="muted small">bpm · live</span>
+        </div>
+
+        <!-- Acciones de bloque (alternativas / saltar) y de sesión (terminar) -->
+        <div class="session-actions" x-show="gym.block">
+          <button type="button" class="action-pill" @click="undoLastSet()" :disabled="gym._busy" x-show="gym.sessionSets.length > 0">↶ Atrás</button>
+          <button type="button" class="action-pill" @click="showAlternatives()" :disabled="gym._busy">⇄ Reemplazar</button>
+          <button type="button" class="action-pill warn" @click="skipExercise()" :disabled="gym._busy" x-show="gym.block?.type === 'exercise' || gym.block?.type === 'cardio' || gym.block?.type === 'stretch'">⤳ Saltar</button>
+          <button type="button" class="action-pill danger" @click="endSessionEarly()" :disabled="gym._busy">■ Terminar</button>
+        </div>
+
+        <div class="session-bar">
+          <div class="session-bar-fill" :style="`width:${gym.progress}%`"></div>
+        </div>
+
+        <!-- Bloque tipo timer (stretch / cardio / transition) -->
+        <div x-show="gym.block && (gym.block.type === 'stretch' || gym.block.type === 'cardio' || gym.block.type === 'transition')"
+             class="block-card timer-block" :class="{ blink: gym.blink }">
+          <div class="block-type-badge" x-text="blockTypeLabel(gym.block?.type)"></div>
+          <h3 class="block-title" x-text="gym.block?.name || 'Transición'"></h3>
+          <p class="muted small" x-show="gym.block?.cue" x-text="gym.block?.cue"></p>
+          <div class="big-timer" x-text="formatSec(gym.timerLeft)"></div>
+          <div class="row">
+            <button class="secondary" @click="togglePause()" x-text="gym.paused ? 'Reanudar' : 'Pausar'"></button>
+            <button @click="skipBlock()" :disabled="gym._busy">Empezar ya ▸</button>
+          </div>
+        </div>
+
+        <!-- Bloque ejercicio -->
+        <div x-show="gym.block && gym.block.type === 'exercise'" class="block-card exercise-block" :class="{ blink: gym.blink }">
+          <div class="block-type-badge">Ejercicio</div>
+          <h3 class="block-title" x-text="gym.block?.name"></h3>
+          <div class="set-progress">
+            Serie <strong x-text="gym.setIndex + 1"></strong> de <span x-text="gym.block?.sets"></span>
+          </div>
+
+          <!-- Targets -->
+          <div class="targets">
+            <div class="target-pill">
+              <div class="muted small">Reps target</div>
+              <div class="target-val" x-text="gym.block?.reps"></div>
+            </div>
+            <div class="target-pill" x-show="gym.block?.key && gym.lastWeights?.[gym.block.key]?.weight_kg">
+              <div class="muted small">Último entreno</div>
+              <div class="target-val"><span x-text="gym.lastWeights?.[gym.block?.key]?.weight_kg"></span>kg</div>
+            </div>
+            <div class="target-pill" x-show="!(gym.block?.key && gym.lastWeights?.[gym.block.key]?.weight_kg) && gym.block?.weight_initial_kg">
+              <div class="muted small">Sugerido</div>
+              <div class="target-val"><span x-text="gym.block?.weight_initial_kg"></span>kg</div>
+            </div>
+          </div>
+          <p class="muted small" x-show="gym.block?.weight_hint" x-text="gym.block?.weight_hint" style="margin: -4px 0 8px"></p>
+
+          <!-- Inputs reps/peso -->
+          <div class="set-inputs" x-show="!gym.resting">
+            <div class="set-input">
+              <label class="muted small">Peso (kg)</label>
+              <div class="stepper">
+                <button @click="adjustWeight(-2.5)">−</button>
+                <input type="number" step="0.5" x-model.number="gym.currentWeight" inputmode="decimal">
+                <button @click="adjustWeight(2.5)">+</button>
+              </div>
+            </div>
+            <div class="set-input">
+              <label class="muted small">Reps hechas</label>
+              <div class="stepper">
+                <button @click="adjustReps(-1)">−</button>
+                <input type="number" x-model.number="gym.currentReps" inputmode="numeric">
+                <button @click="adjustReps(1)">+</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Botón hecho o timer descanso -->
+          <div x-show="!gym.resting">
+            <button class="cta-done" @click="markSetDone()" :class="{ busy: gym._busy }" :disabled="gym._busy">
+              <span x-text="gym._busy ? 'Guardando…' : '✓ HECHO'"></span>
+            </button>
+          </div>
+          <div x-show="gym.resting" class="rest-block">
+            <div class="muted small">Descanso</div>
+            <div class="big-timer" x-text="formatSec(gym.timerLeft)"></div>
+            <!-- HR grande durante el descanso, color por zona -->
+            <div class="hr-big" x-show="ble.bpm" :class="`zone-${hrZone()}`">
+              <span class="hr-big-icon">♥</span>
+              <span class="hr-big-bpm" x-text="ble.bpm"></span>
+              <span class="hr-big-unit">bpm</span>
+              <span class="hr-big-zone" x-text="hrZone()"></span>
+            </div>
+            <div class="row">
+              <button class="secondary" @click="adjustRest(-15)" :disabled="gym._busy">−15s</button>
+              <button @click="endRest()" :disabled="gym._busy">Empezar ya ▸</button>
+              <button class="secondary" @click="adjustRest(15)" :disabled="gym._busy">+15s</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Final -->
+        <div x-show="gym.block === null" class="block-card final-block">
+          <h3>Sesión completada 🎉</h3>
+          <div class="muted small">Tiempo total: <span x-text="gym.elapsedFmt"></span></div>
+          <button @click="finishSession()">Guardar y salir</button>
+        </div>
+      </div>
+
+      <!-- Modal alternativa LLM (1 a la vez, con memoria de rechazadas) -->
+      <div class="modal" x-show="gym.altModalOpen" @click.self="closeAlternatives()">
+        <div class="modal-card alt-modal" x-show="gym.altModalOpen">
+          <div class="modal-handle"></div>
+          <h3>Reemplazar ejercicio</h3>
+          <p class="muted small">
+            En lugar de: <strong x-text="gym.block?.name"></strong>
+          </p>
+
+          <div x-show="gym.altLoading" class="alt-loading">
+            <div class="muted">🤖 Pensando alternativa…</div>
+          </div>
+
+          <div x-show="!gym.altLoading && gym.altCurrent" class="alt-card">
+            <div class="alt-name" x-text="gym.altCurrent?.name"></div>
+            <div class="alt-meta muted small">
+              <span x-show="gym.altCurrent?.sets" x-text="gym.altCurrent?.sets + '×' + gym.altCurrent?.reps"></span>
+              <span x-show="gym.altCurrent?.weight_initial_kg" x-text="' · ' + gym.altCurrent?.weight_initial_kg + 'kg'"></span>
+              <span x-show="gym.altCurrent?.duration_sec" x-text="Math.round(gym.altCurrent?.duration_sec/60) + ' min'"></span>
+              <span x-show="gym.altCurrent?.rest_sec" x-text="' · descanso ' + gym.altCurrent?.rest_sec + 's'"></span>
+            </div>
+            <p class="muted small" x-show="gym.altCurrent?.why" x-text="'💡 ' + gym.altCurrent?.why"></p>
+          </div>
+
+          <div x-show="!gym.altLoading && !gym.altCurrent" class="muted small">
+            No se pudo proponer alternativa. Reintenta o cierra.
+          </div>
+
+          <div class="alt-actions" x-show="!gym.altLoading">
+            <button type="button" class="cta-train" @click="acceptAlternative()" :disabled="!gym.altCurrent">✓ Usar este</button>
+            <button type="button" class="secondary" @click="rejectAlternative()" :disabled="!gym.altCurrent">↻ Otra</button>
+            <button type="button" class="link-btn" @click="closeAlternatives()">Cancelar</button>
+          </div>
+          <p class="muted small" x-show="(gym.altRejectedByBlock?.[gym.blockIndex]||[]).length"
+             x-text="'Ya rechazadas: ' + (gym.altRejectedByBlock?.[gym.blockIndex]||[]).join(', ')"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============= CYCLING ============= -->
+    <section x-show="view === 'sport' && sportSub === 'cycling'" class="view">
+
+      <!-- Menú Bici -->
+      <div x-show="cyc.sub === 'menu'">
+        <header class="topbar">
+          <button class="link-btn" @click="sportSub = 'menu'" aria-label="volver">←</button>
+          <h2>Bicicleta</h2>
+          <span style="width:40px"></span>
+        </header>
+
+        <!-- Estado pulsera BLE -->
+        <div class="watch-banner" x-show="ble.connected" @click="disconnectBle()">
+          <span class="watch-pulse"></span>
+          <div style="flex:1">
+            <div><strong x-text="ble.device || 'Pulsera'"></strong> <span x-show="ble.bpm" class="muted small">· ♥ <span x-text="ble.bpm"></span></span></div>
+            <div class="muted small">Conectada · toca para desconectar</div>
+          </div>
+        </div>
+        <div class="watch-banner idle" x-show="!ble.connected" @click="connectBle()">
+          <span class="watch-dot"></span>
+          <div style="flex:1">
+            <div><strong>Sin pulsera</strong></div>
+            <div class="muted small" x-show="ble.supported">Toca para conectar por Bluetooth</div>
+            <div class="muted small" x-show="!ble.supported">Abre desde Bluefy para HR live por BLE</div>
+          </div>
+        </div>
+
+        <!-- Configuración zona FC -->
+        <div class="card">
+          <h3>Zona FC objetivo</h3>
+          <p class="muted small" x-show="cyc.defaultZones">Edad <span x-text="profile.age || 30"></span> · HR max <span x-text="cyc.defaultZones?.hr_max"></span> bpm</p>
+          <div class="row2">
+            <label>Min <input type="number" x-model.number="cyc.hrZoneMin"></label>
+            <label>Max <input type="number" x-model.number="cyc.hrZoneMax"></label>
+          </div>
+          <div class="zone-presets">
+            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z2.min; cyc.hrZoneMax = cyc.defaultZones?.z2.max">Z2 Fondo</button>
+            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z3.min; cyc.hrZoneMax = cyc.defaultZones?.z3.max">Z3 Tempo</button>
+            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z4.min; cyc.hrZoneMax = cyc.defaultZones?.z4.max">Z4 Threshold</button>
+          </div>
+        </div>
+
+        <button class="cta-train" @click="cyclingStart()">▶ EMPEZAR RUTA</button>
+
+        <h3>Histórico</h3>
+        <button type="button" class="secondary" @click="cyc.sub = 'history'; loadCyclingHistory()">Ver rutas anteriores</button>
+
+        <h3>Segmentos</h3>
+        <p class="muted small">Crea segmentos desde rutas anteriores. Al pasar por ellos en una ruta nueva, se registrará el tiempo y se comparará con tu PR.</p>
+        <button type="button" class="secondary" @click="openSegmentsView()">Ver / crear segmentos</button>
+      </div>
+
+      <!-- SEGMENTOS: lista + selector de ruta en la misma pantalla -->
+      <div x-show="cyc.sub === 'segments'">
+        <header class="topbar">
+          <button class="link-btn" @click="cyc.sub = 'menu'" aria-label="volver">←</button>
+          <h2>Segmentos</h2>
+          <span style="width:40px"></span>
+        </header>
+
+        <!-- Bloque 1: segmentos existentes -->
+        <h3 style="margin-top:8px">Tus segmentos</h3>
+        <div class="segments-list" x-show="cyc.segments?.length">
+          <template x-for="s in cyc.segments" :key="s.id">
+            <div class="card segment-row">
+              <div style="flex:1; min-width:0">
+                <div class="segment-name-row">
+                  <strong class="segment-name" x-show="!s._editing" x-text="s.name || 'Segmento'"></strong>
+                  <input type="text" x-show="s._editing" class="segment-name-input" x-model="s.name"
+                         @keydown.enter="saveSegmentName(s)" @keydown.escape="s._editing = false">
+                  <button class="link-btn" @click.stop="s._editing ? saveSegmentName(s) : startEditSegmentName(s)"
+                          :title="s._editing ? 'Guardar' : 'Renombrar'">
+                    <span x-text="s._editing ? '✓' : '✎'"></span>
+                  </button>
+                </div>
+                <div class="muted small seg-meta">
+                  <span x-show="s.distance_m"><strong x-text="(s.distance_m/1000).toFixed(2)"></strong> km</span>
+                  <span x-show="s.pr_time_sec">· PR <strong x-text="formatSec(s.pr_time_sec)"></strong></span>
+                  <span x-show="s.pr_time_sec && s.distance_m">· <strong x-text="((s.distance_m/1000)/(s.pr_time_sec/3600)).toFixed(1)"></strong> km/h media</span>
+                  <span>· <strong x-text="s.attempts || 0"></strong> intentos</span>
+                  <span x-show="s.pr_at">· <span x-text="new Date(s.pr_at + 'Z').toLocaleDateString('es-ES', {day:'numeric', month:'short', year:'numeric'})"></span></span>
+                </div>
+              </div>
+              <button class="link-btn danger" @click.stop="deleteSegment(s.id)" title="Borrar">🗑</button>
+            </div>
+          </template>
+        </div>
+        <div class="card muted small" x-show="!cyc.segments?.length">
+          Aún no hay segmentos. Elige una ruta abajo para crear el primero.
+        </div>
+
+        <!-- Bloque 2: picker de ruta (siempre visible, sin pasos intermedios) -->
+        <h3 style="margin-top:18px">Crear desde una ruta anterior</h3>
+        <p class="muted small">Ignoramos rutas de menos de 1 minuto o 500 m (suelen ser pruebas).</p>
+        <template x-for="r in cyc.sessions.filter((s) => (s.duration_sec || 0) >= 60 && (s.distance_km || 0) >= 0.5)" :key="r.id">
+          <div class="card history-row">
+            <div style="flex:1; cursor:pointer" @click="openSegmentEditor(r.id)">
+              <div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap">
+                <strong x-text="r.name || new Date(r.started_at + 'Z').toLocaleDateString('es-ES', {weekday:'short', day:'numeric', month:'short', year:'numeric'})"></strong>
+                <span class="muted small" x-show="r.locality" x-text="'· ' + r.locality"></span>
+              </div>
+              <div class="muted small" style="margin-top:4px">
+                <span x-text="formatKm(r.distance_km || 0)"></span> km ·
+                <span x-text="formatSec(r.duration_sec || 0)"></span>
+                <span x-show="r.avg_speed_kmh"> · <span x-text="r.avg_speed_kmh"></span> km/h media</span>
+              </div>
+            </div>
+            <button class="link-btn danger" @click.stop="deleteCyclingSession(r.id)" title="Borrar ruta">🗑</button>
+          </div>
+        </template>
+        <div class="card muted small" x-show="!cyc.sessions.filter((s) => (s.duration_sec || 0) >= 60 && (s.distance_km || 0) >= 0.5).length">
+          No hay rutas de al menos 1 minuto y 500 m guardadas todavía.
+        </div>
+      </div>
+
+      <!-- EDITOR DE SEGMENTO (desktop: mapa enorme + columna izq; mobile: stack) -->
+      <div x-show="cyc.sub === 'segment-edit'" class="seg-editor-v2">
+        <header class="topbar seg-header">
+          <button class="link-btn" @click="cyc.sub = 'segments'" aria-label="volver">←</button>
+          <h2>Crear segmento</h2>
+          <span class="muted small seg-status"
+                x-text="cyc.segEdit.markingMode === 'start' ? '📍 Click en el mapa para marcar inicio' : cyc.segEdit.markingMode === 'end' ? '🏁 Click en el mapa para marcar final' : (cyc.segEdit.start && cyc.segEdit.end ? '✓ Inicio y final marcados' : 'Pulsa un botón para marcar')"></span>
+        </header>
+
+        <div class="seg-stage">
+          <!-- Columna izquierda: botones de marcado -->
+          <aside class="seg-side">
+            <button class="seg-mark-btn seg-mark-start"
+                    :class="{ active: cyc.segEdit.markingMode === 'start', done: cyc.segEdit.start }"
+                    @click="toggleMarkingMode('start')">
+              <span class="seg-mark-ico">📍</span>
+              <span class="seg-mark-lbl">Marcar<br>inicio</span>
+              <span class="seg-mark-state" x-show="cyc.segEdit.start">✓</span>
+            </button>
+            <button class="seg-mark-btn seg-mark-end"
+                    :class="{ active: cyc.segEdit.markingMode === 'end', done: cyc.segEdit.end }"
+                    @click="toggleMarkingMode('end')"
+                    :disabled="!cyc.segEdit.start">
+              <span class="seg-mark-ico">🏁</span>
+              <span class="seg-mark-lbl">Marcar<br>fin</span>
+              <span class="seg-mark-state" x-show="cyc.segEdit.end">✓</span>
+            </button>
+            <div class="seg-stats" x-show="cyc.segEdit.distance_m">
+              <div class="seg-stat">
+                <div class="ss-lbl">DIST</div>
+                <div class="ss-val"><span x-text="(cyc.segEdit.distance_m/1000).toFixed(2)"></span> km</div>
+              </div>
+              <div class="seg-stat" x-show="cyc.segEdit.ele_gain_m != null">
+                <div class="ss-lbl">DESNIVEL</div>
+                <div class="ss-val"><span x-text="Math.round(cyc.segEdit.ele_gain_m)"></span> m</div>
+              </div>
+            </div>
+          </aside>
+
+          <!-- Mapa (ocupa todo el espacio disponible) -->
+          <div class="seg-map-host" :class="{ marking: cyc.segEdit.markingMode }">
+            <div id="seg-edit-map" class="seg-edit-map-v2"></div>
+          </div>
+        </div>
+
+        <!-- Fila inferior: nombre + reset + guardar -->
+        <div class="seg-bottom">
+          <input type="text" x-model="cyc.segEdit.name"
+                 placeholder="Nombre del segmento (ej: Subida al pueblo)"
+                 class="seg-name-input-v2">
+          <button class="seg-bottom-btn secondary" @click="resetSegmentEditor()">Reset</button>
+          <button class="seg-bottom-btn primary"
+                  @click="saveSegment()"
+                  :disabled="!cyc.segEdit.start || !cyc.segEdit.end || !cyc.segEdit.name?.trim() || cyc.segEdit.saving">
+            <span x-text="cyc.segEdit.saving ? '⏳ Procesando…' : '✓ Guardar'"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- RANKING tras crear segmento (resultado del backfill) -->
+      <div x-show="cyc.sub === 'segment-ranking'" class="seg-ranking">
+        <header class="topbar">
+          <button class="link-btn" @click="cyc.sub = 'segments'" aria-label="volver">←</button>
+          <h2 x-text="cyc.lastSegment?.name || 'Segmento'"></h2>
+          <span style="width:40px"></span>
+        </header>
+        <div class="card">
+          <div class="muted small">
+            <span x-text="cyc.lastSegment?.distance_m ? (cyc.lastSegment.distance_m/1000).toFixed(2) + ' km' : ''"></span>
+            · <span x-text="cyc.lastRanking?.length || 0"></span> pasada(s) encontradas en tu histórico
+          </div>
+        </div>
+        <div class="card" x-show="cyc.lastRanking?.length">
+          <h3 style="margin-top:0">🏆 Ranking</h3>
+          <ol class="seg-rank-list">
+            <template x-for="(p, i) in cyc.lastRanking" :key="p.session_id + '-' + p.started_at">
+              <li :class="{ 'rk-pr': i === 0 }">
+                <div class="rk-num" x-text="i + 1"></div>
+                <div class="rk-time" x-text="formatSec(p.time_sec)"></div>
+                <div class="rk-data">
+                  <div class="rk-date muted small">
+                    <span x-text="new Date(p.started_at + 'Z').toLocaleDateString('es-ES', {weekday:'short', day:'numeric', month:'short', year:'numeric'})"></span>
+                    ·
+                    <span x-text="new Date(p.started_at + 'Z').toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'})"></span>
+                  </div>
+                  <div class="rk-stats">
+                    <span class="rk-stat" x-show="p.avg_speed_kmh"><span class="rk-ico">💨</span> <span x-text="p.avg_speed_kmh"></span> <span class="rk-unit">km/h</span></span>
+                    <span class="rk-stat" x-show="p.max_speed_kmh"><span class="rk-ico">⚡</span> <span x-text="p.max_speed_kmh"></span> <span class="rk-unit">km/h max</span></span>
+                    <span class="rk-stat" x-show="p.avg_hr"><span class="rk-ico">♥</span> <span x-text="p.avg_hr"></span></span>
+                    <span class="rk-stat" x-show="p.max_hr"><span class="rk-ico">♥</span> <span x-text="p.max_hr"></span> <span class="rk-unit">max</span></span>
+                    <span class="rk-stat" x-show="p.weather_temp_c != null"><span class="rk-ico">🌡</span> <span x-text="p.weather_temp_c"></span><span class="rk-unit">°C</span></span>
+                  </div>
+                </div>
+              </li>
+            </template>
+          </ol>
+        </div>
+        <div class="muted small" x-show="!cyc.lastRanking?.length" style="margin-top:14px">
+          Aún no has pasado por este segmento en ninguna ruta guardada. La primera vez que lo cruces se grabará el tiempo y será tu PR.
+        </div>
+      </div>
+
+      <!-- Vista RODAR (sesión activa) — con sub-tabs Control/Mapa/Ghost -->
+      <div x-show="cyc.sub === 'rodar'" class="ride-view">
+
+        <!-- Overlay countdown: GPS calibrándose -->
+        <div class="countdown-overlay" x-show="cyc.countdown != null" x-cloak>
+          <div class="cd-label">Calibrando GPS</div>
+          <div class="cd-num" x-text="cyc.countdown"></div>
+          <div class="cd-hint muted small">No te muevas hasta que arranque</div>
+        </div>
+
+        <!-- Banner reconstrucción de gap GPS (blackout iOS) -->
+        <div class="recon-banner" x-show="cyc.reconstructing" x-cloak>
+          <span class="recon-spinner"></span>
+          <span x-text="cyc.reconstructMsg || 'Reconstruyendo tramo perdido…'"></span>
+        </div>
+
+
+        <!-- Sub-tabs internos: SVG silueta sobre círculo -->
+        <div class="ride-tabs">
+          <button :class="{active: cyc.ridePane === 'control'}" @click="cyc.ridePane = 'control'" aria-label="control">
+            <span class="ride-tab-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a10 10 0 0 0-10 10c0 2.4.85 4.6 2.27 6.32"/>
+                <path d="M21.73 18.32A10 10 0 0 0 12 2"/>
+                <path d="M12 12l4-3"/>
+                <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+              </svg>
+            </span>
+          </button>
+          <button :class="{active: cyc.ridePane === 'map'}" @click="cyc.ridePane = 'map'; $nextTick(() => _initCyclingMap())" aria-label="mapa">
+            <span class="ride-tab-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 4l-5 2v14l5-2 6 2 5-2V4l-5 2-6-2z"/>
+                <path d="M9 4v14M15 6v14"/>
+              </svg>
+            </span>
+          </button>
+          <button :class="{active: cyc.ridePane === 'ghost'}" @click="cyc.ridePane = 'ghost'" aria-label="ghost">
+            <span class="ride-tab-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a8 8 0 0 0-8 8v11l3-2 3 2 2-2 3 2 2-2 3 2V10a8 8 0 0 0-8-8z"/>
+                <circle cx="9.5" cy="11" r="1" fill="currentColor"/>
+                <circle cx="14.5" cy="11" r="1" fill="currentColor"/>
+              </svg>
+            </span>
+          </button>
+        </div>
+
+        <!-- ============= PANEL CONTROL ============= -->
+        <div x-show="cyc.ridePane === 'control'" class="ride-control">
+
+          <!-- Ghost banner (segmento activo) -->
+          <div class="ghost-banner" x-show="cyc.activeSeg"
+               :class="cyc.ghostDeltaSec != null ? (cyc.ghostDeltaSec < 0 ? 'gh-ahead' : 'gh-behind') : ''">
+            <div class="gh-row">
+              <span class="gh-flag">🏁</span>
+              <span class="gh-name" x-text="cyc.activeSeg?.name"></span>
+            </div>
+            <div class="gh-row">
+              <span class="gh-time" x-text="cyc.ghostElapsedFmt || '0:00'"></span>
+              <span class="gh-pr" x-show="cyc.activeSeg?.pr_time_sec">
+                PR <span x-text="formatSec(cyc.activeSeg?.pr_time_sec)"></span>
+              </span>
+              <span class="gh-delta" x-show="cyc.ghostDeltaSec != null"
+                    x-text="(cyc.ghostDeltaSec < 0 ? '−' : '+') + formatSec(Math.abs(cyc.ghostDeltaSec))"></span>
+            </div>
+          </div>
+
+          <!-- Fila 1: Velocímetro IZQUIERDA (XL) + MEDIA/MAX apilados DERECHA -->
+          <div class="ride-top">
+            <div class="speedo" :class="{ paused: cyc.paused }">
+              <div class="rs-lbl">VEL (km/h)</div>
+              <div class="speedo-num">
+                <span class="sp-int" x-text="Math.floor(cyc.speed || 0)"></span><!--
+                --><span class="sp-dec">.<span x-text="Math.floor(((cyc.speed || 0) * 10) % 10)"></span></span>
+              </div>
+              <div class="muted small" x-show="cyc.paused" style="margin-top:6px">⏸ pausado</div>
+            </div>
+            <div class="ride-top-right">
+              <div class="avg-card">
+                <div class="rs-lbl">MEDIA <span class="rs-unit-hdr">(km/h)</span></div>
+                <div class="avg-val" x-text="cyc.avgSpeed != null ? cyc.avgSpeed.toFixed(2) : '–'"></div>
+              </div>
+              <div class="avg-card">
+                <div class="rs-lbl">MAX <span class="rs-unit-hdr">(km/h)</span></div>
+                <div class="avg-val" x-text="cyc.maxSpeed > 0 ? cyc.maxSpeed.toFixed(2) : '–'"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Fila 2: Tiempo + Distancia + Altitud -->
+          <div class="ride-grid">
+            <div class="ride-stat">
+              <div class="rs-lbl">TIEMPO</div>
+              <div class="rs-val" x-text="cyc.elapsedFmt"></div>
+            </div>
+            <div class="ride-stat">
+              <div class="rs-lbl">DIST</div>
+              <div class="rs-val"><span x-text="formatKm(cyc.distance)"></span><span class="rs-unit">km</span></div>
+            </div>
+            <div class="ride-stat">
+              <div class="rs-lbl">ALT</div>
+              <div class="rs-val"><span x-text="cyc.altitude != null ? Math.round(cyc.altitude) : '–'"></span><span class="rs-unit">m</span></div>
+            </div>
+          </div>
+
+          <!-- HR + Zonas (abajo, en su propio recuadro) -->
+          <div class="card hr-zone-card" :class="`zone-${cyc.zoneStatus}`">
+            <div class="hr-zone-head">
+              <div class="hr-card-mini">
+                <span class="hr-card-icon">♥</span>
+                <span class="hr-card-num"><span x-text="cyc.hr || '–'"></span></span>
+                <span class="hr-card-unit">bpm</span>
+              </div>
+              <div class="muted small">
+                zona <span x-text="cyc.hrZoneMin"></span>–<span x-text="cyc.hrZoneMax"></span> ·
+                <span x-text="cyc.zoneStatus === 'in' ? 'en zona' : cyc.zoneStatus === 'below' ? 'subir' : cyc.zoneStatus === 'above' ? 'bajar' : '–'"></span>
+              </div>
+            </div>
+            <div class="hr-zone-track">
+              <div class="hr-zone-needle" :style="`left: ${50 + cyc.zonePosition * 25}%`"></div>
+            </div>
+          </div>
+
+          <!-- OCULTO temporal: stats extra (kcal/cad/watts) — se mantienen en código -->
+          <div style="display:none" x-show="false">
+            <div class="ride-stat" x-show="cyc.calories != null">
+              <div class="rs-lbl">KCAL</div>
+              <div class="rs-val" x-text="Math.round(cyc.calories)"></div>
+            </div>
+            <div class="ride-stat" x-show="cyc.cadence != null">
+              <div class="rs-lbl">CAD</div>
+              <div class="rs-val" x-text="cyc.cadence"></div>
+            </div>
+            <div class="ride-stat" x-show="cyc.power != null">
+              <div class="rs-lbl">WATTS</div>
+              <div class="rs-val" x-text="cyc.power"></div>
+            </div>
+          </div>
+
+          <!-- Acciones: pausa/reanudar + terminar -->
+          <div class="ride-actions">
+            <button class="ride-pause-btn" :class="{ resumed: !cyc.paused }" @click="toggleCyclingPause()">
+              <span x-text="cyc.paused ? '▶ REANUDAR' : '⏸ PAUSAR'"></span>
+            </button>
+            <button class="ride-end-btn" @click="cyclingStop()">■ TERMINAR</button>
+          </div>
+        </div>
+
+        <!-- ============= PANEL MAPA ============= -->
+        <div x-show="cyc.ridePane === 'map'" class="ride-mappane">
+          <div class="ride-map-full" id="cyc-map"></div>
+          <!-- Botones de zoom: 3 niveles -->
+          <div class="map-zoom-controls">
+            <button type="button" @click="setMapZoom('far')" :class="{active: cyc.mapZoomLevel === 'far'}" aria-label="vista lejos">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/>
+                <path d="M12 3v18M3 12h18"/>
+              </svg>
+              <span>40km</span>
+            </button>
+            <button type="button" @click="setMapZoom('mid')" :class="{active: cyc.mapZoomLevel === 'mid'}" aria-label="vista media">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="6"/>
+                <circle cx="12" cy="12" r="2.5" fill="currentColor"/>
+              </svg>
+              <span>5km</span>
+            </button>
+            <button type="button" @click="setMapZoom('near')" :class="{active: cyc.mapZoomLevel === 'near'}" aria-label="vista cerca">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3" fill="currentColor"/>
+                <path d="M12 5V3M12 21v-2M5 12H3M21 12h-2"/>
+              </svg>
+              <span>200m</span>
+            </button>
+          </div>
+          <!-- Mini stats overlay sobre mapa -->
+          <div class="map-overlay">
+            <div class="overlay-cell">
+              <div class="rs-lbl">VEL</div>
+              <div class="rs-val-big"><span x-text="cyc.speed != null ? Math.round(cyc.speed) : '–'"></span></div>
+            </div>
+            <div class="overlay-cell heart">
+              <div class="rs-lbl">♥</div>
+              <div class="rs-val-big"><span x-text="cyc.hr || '–'"></span></div>
+            </div>
+            <div class="overlay-cell">
+              <div class="rs-lbl">DIST</div>
+              <div class="rs-val-big"><span x-text="formatKm(cyc.distance)"></span></div>
+            </div>
+            <div class="overlay-cell">
+              <div class="rs-lbl">⏱</div>
+              <div class="rs-val-big" x-text="cyc.elapsedFmt"></div>
+            </div>
+          </div>
+          <button class="ride-end-btn" @click="cyclingStop()">■ TERMINAR RUTA</button>
+        </div>
+
+        <!-- ============= PANEL GHOST (preparado, ghost real cuando haya 3+ rutas) ============= -->
+        <div x-show="cyc.ridePane === 'ghost'" class="ride-ghost">
+
+          <!-- Zona principal: ghost ruta completa -->
+          <div class="card ghost-section">
+            <div class="ghost-head">
+              <div class="rs-lbl">RUTA COMPLETA</div>
+              <div class="ghost-status muted small">Esperando rutas previas similares…</div>
+            </div>
+            <div class="ghost-mini">
+              <div class="ghost-mini-stat">
+                <div class="rs-lbl">vs PR</div>
+                <div class="ghost-delta neutral">—</div>
+              </div>
+              <div class="ghost-mini-stat">
+                <div class="rs-lbl">HR vs PR</div>
+                <div class="ghost-delta neutral">—</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Zona secundaria: ghost segmento (aparece sólo dentro de uno) -->
+          <div class="card ghost-section" style="opacity:0.5">
+            <div class="ghost-head">
+              <div class="rs-lbl">SEGMENTO ACTIVO</div>
+              <div class="ghost-status muted small">No estás en ningún segmento</div>
+            </div>
+          </div>
+
+          <!-- Plan info -->
+          <div class="card" style="margin-top:8px">
+            <p class="muted small">
+              <strong>Cómo funciona el modo Ghost</strong> · Tras 3+ rutas similares la app detectará segmentos automáticamente.
+              Mientras ruedas verás dos comparativas: una contra tu PR de la ruta entera, y otra contra el PR de cada segmento que vayas atravesando.
+            </p>
+            <p class="muted small">
+              Los datos comparativos no son sólo tiempo: también HR, velocidad y power. Sabrás si estás "yendo igual de rápido pero con HR más bajo" — señal clara de mejora física.
+            </p>
+            <p class="muted small" x-show="!isDesktop">
+              💻 Para crear segmentos manualmente trazándolos en el mapa con el ratón, abre la app desde un navegador desktop.
+            </p>
+          </div>
+
+          <button class="ride-end-btn" @click="cyclingStop()">■ TERMINAR RUTA</button>
+        </div>
+
+      </div>
+
+      <!-- Histórico rutas -->
+      <div x-show="cyc.sub === 'history'">
+        <header class="topbar">
+          <button class="link-btn" @click="cyc.sub = 'menu'" aria-label="volver">←</button>
+          <h2>Rutas</h2>
+          <span style="width:40px"></span>
+        </header>
+        <ul class="meals-list">
+          <template x-for="s in cyc.sessions" :key="s.id">
+            <li class="meal-card">
+              <div class="meal-row">
+                <div class="meal-time" @click="openCyclingDetail(s.id)" style="cursor:pointer"
+                     x-text="new Date(s.started_at).toLocaleDateString('es-ES', {day:'numeric', month:'short'})"></div>
+                <div class="meal-body" @click="openCyclingDetail(s.id)" style="cursor:pointer">
+                  <div class="meal-desc">
+                    <span x-show="s.name" x-text="s.name + ' · '"></span><span
+                    x-text="formatKm(s.distance_km || 0)"></span>km ·
+                    <span x-text="formatSec(s.duration_sec || 0)"></span> ·
+                    <span x-text="(s.avg_speed_kmh || 0).toFixed?.(1) || s.avg_speed_kmh || '–'"></span>km/h
+                  </div>
+                  <div class="muted small">
+                    <span x-show="s.locality" x-text="s.locality + ' · '"></span>HR avg <span x-text="s.avg_hr || '–'"></span> ·
+                    max <span x-text="s.max_hr || '–'"></span>
+                  </div>
+                </div>
+                <div class="meal-kcal" x-show="s.status === 'active'"><strong style="color:var(--green)">activa</strong></div>
+                <button class="link-btn danger" @click.stop="deleteCyclingSession(s.id)" title="Borrar ruta">🗑</button>
+              </div>
+            </li>
+          </template>
+          <li x-show="cyc.sessions.length === 0" class="muted small" style="text-align:center;padding:30px">
+            Sin rutas registradas todavía.
+          </li>
+        </ul>
+      </div>
+
+      <!-- Detalle ruta (ficha completa) -->
+      <div x-show="cyc.sub === 'detail' && cyc.detail" class="ride-detail">
+        <header class="topbar">
+          <button class="link-btn" @click="cyc.sub = 'history'" aria-label="volver">←</button>
+          <div class="ride-title-wrap">
+            <strong x-show="!cyc.detail?._editingName" class="ride-title"
+                    x-text="cyc.detail?.name || (cyc.detail && new Date(cyc.detail.started_at + 'Z').toLocaleDateString('es-ES', {weekday:'long', day:'numeric', month:'short', year:'numeric'}))"></strong>
+            <input type="text" x-show="cyc.detail?._editingName" class="ride-title-input"
+                   x-model="cyc.detail.name"
+                   @keydown.enter="saveSessionName()" @keydown.escape="cyc.detail._editingName = false">
+            <button class="link-btn" @click="cyc.detail?._editingName ? saveSessionName() : startEditSessionName()"
+                    :title="cyc.detail?._editingName ? 'Guardar' : 'Renombrar'">
+              <span x-text="cyc.detail?._editingName ? '✓' : '✎'"></span>
+            </button>
+          </div>
+          <button class="link-btn danger" @click="deleteCyclingSession(cyc.detail.id); cyc.sub = 'history'" title="Borrar">🗑</button>
+        </header>
+
+        <!-- Fecha + locality (subtítulo) -->
+        <div class="muted small ride-subtitle" x-show="cyc.detail">
+          <span x-text="cyc.detail && new Date(cyc.detail.started_at + 'Z').toLocaleString('es-ES', {weekday:'long', day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'})"></span>
+        </div>
+
+        <!-- Mapa de la ruta -->
+        <div class="card ride-detail-map-card" x-show="cyc.detail?.trackpoints?.length">
+          <div id="ride-detail-map" class="ride-detail-map"></div>
+        </div>
+
+        <!-- Stats grid -->
+        <div class="card">
+          <div class="ride-stats">
+            <div class="stat-cell"><div class="stat-lbl">TIEMPO</div><div class="stat-val" x-text="formatSec(cyc.detail?.duration_sec || 0)"></div></div>
+            <div class="stat-cell"><div class="stat-lbl">DIST. (km)</div><div class="stat-val" x-text="formatKm(cyc.detail?.distance_km || 0)"></div></div>
+            <div class="stat-cell"><div class="stat-lbl">MEDIA (km/h)</div><div class="stat-val" x-text="(cyc.detail?.avg_speed_kmh || 0).toFixed?.(2) ?? cyc.detail?.avg_speed_kmh ?? '–'"></div></div>
+            <div class="stat-cell"><div class="stat-lbl">MAX (km/h)</div><div class="stat-val" x-text="(cyc.detail?.max_speed_kmh || 0).toFixed?.(2) ?? cyc.detail?.max_speed_kmh ?? '–'"></div></div>
+            <div class="stat-cell"><div class="stat-lbl">♥ MEDIA</div><div class="stat-val" x-text="cyc.detail?.avg_hr || '–'"></div></div>
+            <div class="stat-cell"><div class="stat-lbl">♥ MAX</div><div class="stat-val" x-text="cyc.detail?.max_hr || '–'"></div></div>
+          </div>
+          <div class="muted small" x-show="cyc.detail?.trackpoints?.length" style="margin-top:8px">
+            Trackpoints: <span x-text="cyc.detail?.trackpoints?.length"></span>
+            <span x-show="cyc.detail?._reconstructed_count">
+              · <strong x-text="cyc.detail?._reconstructed_count"></strong> reconstruidos
+            </span>
+          </div>
+        </div>
+
+        <!-- Stats post-procesados (moving_time, elevation +/-, etc.) -->
+        <div class="card" x-show="cyc.detail?._stats">
+          <h3 style="margin-top:0">Análisis</h3>
+          <div class="ride-stats">
+            <div class="stat-cell"><div class="stat-lbl">TIEMPO MOVIM.</div><div class="stat-val" x-text="formatSec(cyc.detail?._stats?.moving_time_sec || 0)"></div></div>
+            <div class="stat-cell"><div class="stat-lbl">DESNIVEL +</div><div class="stat-val"><span x-text="cyc.detail?._stats?.elevation_gain_m || 0"></span><span class="rs-unit">m</span></div></div>
+            <div class="stat-cell"><div class="stat-lbl">DESNIVEL −</div><div class="stat-val"><span x-text="cyc.detail?._stats?.elevation_loss_m || 0"></span><span class="rs-unit">m</span></div></div>
+          </div>
+        </div>
+
+        <!-- Splits por km -->
+        <div class="card" x-show="cyc.detail?._splits?.length">
+          <h3 style="margin-top:0">Splits · cada km</h3>
+          <ul class="splits-list">
+            <template x-for="s in cyc.detail._splits" :key="s.idx">
+              <li>
+                <span class="sp-num" x-text="s.idx + ' km'"></span>
+                <span class="sp-time" x-text="formatSec(s.duration_sec)"></span>
+                <span class="sp-speed"><span x-text="s.avg_speed_kmh"></span> km/h</span>
+                <span class="sp-elev muted small" x-show="s.elevation_gain_m">+<span x-text="s.elevation_gain_m"></span>m</span>
+                <span class="sp-hr muted small" x-show="s.avg_hr">♥ <span x-text="s.avg_hr"></span></span>
+              </li>
+            </template>
+          </ul>
+        </div>
+
+        <!-- Segmentos cruzados durante esta ruta -->
+        <div class="card" x-show="cyc.detail?._attempts?.length">
+          <h3 style="margin-top:0">Segmentos en esta ruta</h3>
+          <ul class="ride-segments-list">
+            <template x-for="a in cyc.detail._attempts" :key="a.id">
+              <li>
+                <div style="flex:1; min-width:0">
+                  <div class="seg-attempt-name">
+                    <strong x-text="a.segment_name || 'Segmento'"></strong>
+                    <span class="pr-badge" x-show="a.is_pr">🏆 PR</span>
+                  </div>
+                  <div class="muted small">
+                    <span x-text="formatSec(a.time_sec)"></span>
+                    <span x-show="a.distance_m"> · <span x-text="(a.distance_m/1000).toFixed(2)"></span> km</span>
+                    <span x-show="a.avg_speed_kmh"> · <span x-text="a.avg_speed_kmh"></span> km/h</span>
+                    <span x-show="a.avg_hr"> · ♥ <span x-text="a.avg_hr"></span></span>
+                    <span x-show="a.pr_time_sec && a.time_sec !== a.pr_time_sec"> · Δ <span
+                          x-text="(a.time_sec > a.pr_time_sec ? '+' : '−') + formatSec(Math.abs(a.time_sec - a.pr_time_sec))"></span></span>
+                  </div>
+                </div>
+              </li>
+            </template>
+          </ul>
+        </div>
+        <div class="muted small" x-show="cyc.detail?._attempts && !cyc.detail._attempts.length" style="margin: 8px 16px">
+          No pasaste por ningún segmento conocido en esta ruta.
+        </div>
+
+        <!-- Reconstrucción post-producción de gaps -->
+        <div class="card" x-show="cyc.detail?.trackpoints?.length">
+          <h3 style="margin-top:0">Reconstrucción de gaps</h3>
+          <p class="muted small">
+            Si la app se quedó dormida o iOS la cerró en background, habrá huecos en el GPS.
+            Esta función reconstruye los tramos perdidos siguiendo caminos reales (OSRM).
+          </p>
+          <div class="muted small" x-show="cyc.detail?._gaps != null">
+            <strong x-text="cyc.detail?._gaps?.length || 0"></strong> gap(s) > 30s detectados
+            <template x-if="(cyc.detail?._gaps?.length || 0) > 0">
+              <div style="margin-top:6px">
+                <template x-for="g in (cyc.detail?._gaps || []).slice(0, 5)" :key="g.idx">
+                  <div>· <span x-text="formatSec(g.gap_sec)"></span> sin lecturas</div>
+                </template>
+              </div>
+            </template>
+          </div>
+          <div class="muted small" x-show="cyc.detail?._reconResult" style="margin-top:8px">
+            ✓ Reconstruidos <strong x-text="cyc.detail?._reconResult?.gaps_filled"></strong>/<strong x-text="cyc.detail?._reconResult?.gaps_found"></strong> ·
+            <strong x-text="cyc.detail?._reconResult?.trackpoints_inserted"></strong> puntos virtuales ·
+            +<strong x-text="((cyc.detail?._reconResult?.distance_added_m || 0)/1000).toFixed(2)"></strong> km
+          </div>
+          <div style="display:flex; gap:8px; margin-top:10px">
+            <button class="secondary" @click="analyzeRideGaps(cyc.detail.id)" :disabled="cyc.detail?._scanning">
+              <span x-text="cyc.detail?._scanning ? '🔍 Escaneando…' : '🔍 Analizar gaps'"></span>
+            </button>
+            <button class="cta-train" style="flex:1; margin:0"
+                    @click="reconstructRideGaps(cyc.detail.id)"
+                    :disabled="cyc.detail?._reconstructing || !cyc.detail?._gaps?.length">
+              <span x-text="cyc.detail?._reconstructing ? '⚙ Reconstruyendo…' : '⚙ Reconstruir y guardar'"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- SETTINGS -->
+    <section x-show="view === 'settings'" class="view settings-view">
+      <header class="topbar">
+        <button class="link-btn" @click="view = 'home'">←</button>
+        <h2>Ajustes</h2>
+        <span style="width:40px"></span>
+      </header>
+
+      <!-- Selector móvil (solo <960px) -->
+      <select class="settings-mobile-nav" x-model="settingsSection">
+        <template x-for="s in settingsSections" :key="s.key">
+          <option :value="s.key" x-text="s.icon + '  ' + s.label"></option>
+        </template>
+      </select>
+
+      <div class="settings-shell">
+        <!-- Sidebar (desktop) -->
+        <aside class="settings-sidebar">
+          <template x-for="s in settingsSections" :key="s.key">
+            <button class="settings-nav-btn" :class="{ active: settingsSection === s.key }"
+                    @click="settingsSection = s.key">
+              <span class="settings-nav-ico" x-text="s.icon"></span>
+              <span class="settings-nav-lbl" x-text="s.label"></span>
+            </button>
+          </template>
+        </aside>
+
+        <!-- Contenido (solo la sección activa) -->
+        <div class="settings-content">
+
+          <!-- Perfil -->
+          <div class="settings-pane" x-show="settingsSection === 'profile'">
+            <div class="card">
+              <h3>Perfil</h3>
+              <label>Nombre <input x-model="profile.display_name"></label>
+              <div class="row2">
+                <label>Peso (kg) <input type="number" step="0.1" x-model.number="profile.weight_kg"></label>
+                <label>Altura (cm) <input type="number" x-model.number="profile.height_cm"></label>
+              </div>
+              <div class="row2">
+                <label>Edad <input type="number" x-model.number="profile.age"></label>
+                <label>Superávit % <input type="number" x-model.number="profile.surplus_pct"></label>
+              </div>
+              <label>Proteína g/kg <input type="number" step="0.1" x-model.number="profile.protein_per_kg"></label>
+              <label>Calorías override <input type="number" x-model.number="profile.target_calories" placeholder="auto"></label>
+              <button @click="saveProfile()">Guardar perfil</button>
+            </div>
+          </div>
+
+          <!-- Gimnasio -->
+          <div class="settings-pane" x-show="settingsSection === 'gym'">
+            <div class="card">
+              <h3>Tu gimnasio</h3>
+              <p class="muted small">Marca lo que tienes disponible. Lo usaremos para adaptar el programa.</p>
+              <div class="equip-grid">
+                <label class="equip-toggle" :class="{ active: gymEquip.dumbbells }">
+                  <input type="checkbox" x-model="gymEquip.dumbbells" hidden>
+                  <span class="equip-icon">🏋️</span><span class="equip-name">Mancuernas</span>
+                </label>
+                <label class="equip-toggle" :class="{ active: gymEquip.barbells }">
+                  <input type="checkbox" x-model="gymEquip.barbells" hidden>
+                  <span class="equip-icon">⚙️</span><span class="equip-name">Barra olímpica + discos</span>
+                </label>
+                <label class="equip-toggle" :class="{ active: gymEquip.squat_rack }">
+                  <input type="checkbox" x-model="gymEquip.squat_rack" hidden>
+                  <span class="equip-icon">🔲</span><span class="equip-name">Jaula / rack</span>
+                </label>
+                <label class="equip-toggle" :class="{ active: gymEquip.adjustable_bench }">
+                  <input type="checkbox" x-model="gymEquip.adjustable_bench" hidden>
+                  <span class="equip-icon">📐</span><span class="equip-name">Banco regulable</span>
+                </label>
+                <label class="equip-toggle" :class="{ active: gymEquip.leg_machines }">
+                  <input type="checkbox" x-model="gymEquip.leg_machines" hidden>
+                  <span class="equip-icon">🦵</span><span class="equip-name">Máquinas pierna</span>
+                </label>
+                <label class="equip-toggle" :class="{ active: gymEquip.cables }">
+                  <input type="checkbox" x-model="gymEquip.cables" hidden>
+                  <span class="equip-icon">🔗</span><span class="equip-name">Poleas / cables</span>
+                </label>
+                <label class="equip-toggle" :class="{ active: gymEquip.cardio }">
+                  <input type="checkbox" x-model="gymEquip.cardio" hidden>
+                  <span class="equip-icon">🚴</span><span class="equip-name">Cardio</span>
+                </label>
+                <label class="equip-toggle" :class="{ active: gymEquip.functional }">
+                  <input type="checkbox" x-model="gymEquip.functional" hidden>
+                  <span class="equip-icon">🤸</span><span class="equip-name">Sala funcional</span>
+                </label>
+                <label class="equip-toggle" :class="{ active: gymEquip.pullup_bar }">
+                  <input type="checkbox" x-model="gymEquip.pullup_bar" hidden>
+                  <span class="equip-icon">🪜</span><span class="equip-name">Barra dominadas</span>
+                </label>
+              </div>
+            </div>
+            <div class="card">
+              <h3>Preferencias del gym</h3>
+              <p class="muted small">Texto libre que el entrenador IA usará al proponer ejercicios y pesos.</p>
+              <textarea x-model="profile.gym_preferences" rows="8" class="prefs-textarea"
+                        placeholder="Estilo, ejercicios preferidos, a evitar, pesos disponibles…"></textarea>
+            </div>
+            <button @click="saveProfile()">Guardar gym</button>
+          </div>
+
+          <!-- IA / Modelos -->
+          <div class="settings-pane" x-show="settingsSection === 'ai'">
+            <div class="card">
+              <h3>Modelos de IA</h3>
+              <p class="muted small">
+                Tres roles independientes. Puedes usar el mismo modelo en los tres o separarlos.
+                Los marcados <strong>(caro)</strong> tienen coste por petición sensiblemente superior.
+              </p>
+
+              <label class="ai-label">
+                <span>Coach / planner gym</span>
+                <select x-model="profile.llm_model">
+                  <template x-for="m in modelCatalog.text" :key="m.id">
+                    <option :value="m.id" x-text="m.label + ' · ' + m.tag"></option>
+                  </template>
+                </select>
+              </label>
+
+              <label class="ai-label">
+                <span>Nutrición · texto (dictado / descripción)</span>
+                <select x-model="profile.nutrition_model">
+                  <template x-for="m in modelCatalog.text" :key="m.id">
+                    <option :value="m.id" x-text="m.label + ' · ' + m.tag"></option>
+                  </template>
+                </select>
+              </label>
+
+              <label class="ai-label">
+                <span>Nutrición · imagen (foto)</span>
+                <select x-model="profile.vision_model">
+                  <template x-for="m in modelCatalog.vision" :key="m.id">
+                    <option :value="m.id" x-text="m.label + ' · ' + m.tag"></option>
+                  </template>
+                </select>
+              </label>
+
+              <p class="muted small" style="margin-top:10px">
+                Todos los modelos pasan por OpenRouter. La API key se configura como secret del Worker.
+              </p>
+              <button @click="saveProfile()">Guardar modelos</button>
+            </div>
+          </div>
+
+          <!-- Garmin -->
+          <div class="settings-pane" x-show="settingsSection === 'garmin'">
+            <div class="card">
+              <h3>Garmin Connect</h3>
+              <p class="muted small" x-show="profile.garmin_last_sync_at">
+                Última sync: <span x-text="new Date(profile.garmin_last_sync_at).toLocaleString('es-ES')"></span>
+              </p>
+              <p class="muted small" x-show="profile.garmin_last_error" x-text="'⚠ ' + profile.garmin_last_error"></p>
+              <input type="email" placeholder="email Garmin" x-model="garmin.email">
+              <input type="password" placeholder="contraseña" x-model="garmin.password">
+              <button @click="saveGarmin()">Guardar credenciales</button>
+              <button class="secondary" @click="syncGarmin()" :disabled="syncing">↻ Forzar sync</button>
+            </div>
+          </div>
+
+          <!-- Pulsera Bluetooth -->
+          <div class="settings-pane" x-show="settingsSection === 'ble'">
+            <div class="card">
+              <h3>Pulsera Bluetooth (HR)</h3>
+              <p class="muted small" x-show="ble.supported && !ble.connected">
+                En tu reloj Garmin: mantén Up → "Difundir frecuencia cardíaca" → ON. Después toca conectar.
+              </p>
+              <p class="muted small" x-show="!ble.supported">
+                Web Bluetooth no disponible en este navegador. Abre la app desde
+                <strong>Bluefy</strong> (gratis en App Store) para conectar tu pulsera por BLE.
+              </p>
+              <p class="muted small" x-show="ble.connected">
+                Conectada a <strong x-text="ble.device"></strong> · ♥ <span x-text="ble.bpm || '–'"></span> bpm
+              </p>
+              <button @click="connectBle()" x-show="!ble.connected">📡 Conectar pulsera</button>
+              <button class="secondary" @click="disconnectBle()" x-show="ble.connected">Desconectar</button>
+            </div>
+          </div>
+
+          <!-- Manual / quemadas -->
+          <div class="settings-pane" x-show="settingsSection === 'manual'">
+            <div class="card">
+              <h3>Quemadas manuales</h3>
+              <p class="muted small">Mientras Garmin no funcione o quieras corregir.</p>
+              <div class="weight-row">
+                <input type="number" placeholder="kcal hoy" x-model.number="manualBurn">
+                <button class="weight-btn" @click="saveBurn()" :disabled="!manualBurn">Guardar</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Acerca de / versión -->
+          <div class="settings-pane" x-show="settingsSection === 'about'">
+            <div class="card app-version-card">
+              <div class="muted small">Versión</div>
+              <div class="version-row">
+                <strong x-text="appVersion.version"></strong>
+                <span class="muted small" x-text="' · ' + new Date(appVersion.builtAt).toLocaleString('es-ES', {day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'})"></span>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- TABS -->
+    <nav class="tabs">
+      <button :class="{active: view === 'home'}" @click="view = 'home'">
+        <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+        <div class="tab-lbl">Hoy</div>
+      </button>
+      <button :class="{active: view === 'camera'}" @click="view = 'camera'">
+        <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><circle cx="12" cy="13" r="4"/></svg>
+        <div class="tab-lbl">Nutrición</div>
+      </button>
+      <button :class="{active: view === 'sport'}" @click="view = 'sport'; loadGym(); sportSub === 'cycling' ? loadCycling() : null">
+        <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6L4 8M18 18l2-2M6.5 11.5l6 6M11.5 6.5l6 6"/><rect x="2" y="9" width="4" height="6" rx="1"/><rect x="18" y="9" width="4" height="6" rx="1"/></svg>
+        <div class="tab-lbl">Sport</div>
+      </button>
+      <button :class="{active: view === 'weight'}" @click="view = 'weight'; loadStats()">
+        <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l4-4 4 4 4-7 6 7"/><circle cx="6" cy="8" r="1"/><circle cx="18" cy="6" r="1"/></svg>
+        <div class="tab-lbl">Stats</div>
+      </button>
+    </nav>
+  </main>
+
+  <script type="module" src="/js/app.js?v=93"></script>
+</body>
+</html>

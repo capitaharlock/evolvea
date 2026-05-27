@@ -1,0 +1,7 @@
+SUPABASE_URL="https://YOUR_PROJECT.supabase.co"
+SUPABASE_SERVICE_ROLE_KEY="eyJ..."
+VAPID_PUBLIC_KEY="B..."
+VAPID_PRIVATE_KEY="..."
+VAPID_SUBJECT="mailto:tu@email.com"
+ENCRYPTION_KEY="base64-de-32-bytes-aleatorios"
+MEAL_AGENT_URL="https://meal-agent.example.com/analyze"

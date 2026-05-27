@@ -1,0 +1,30 @@
+name = "evolvea-api"
+main = "src/index.js"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
+
+[triggers]
+# Cada 30 min, 24/7. Con tokens cacheados es solo 1-2 llamadas HTTP a Garmin (no SSO).
+# Temporalmente sin cron mientras el worker viejo rjj-trainer-api siga vivo (límite cuenta = 5 crons).
+# Cuando borres el viejo, restaura: crons = ["*/30 * * * *"]
+crons = []
+
+[observability]
+enabled = true
+
+# D1 — reusamos la base de datos existente (renombrar D1 no es posible, no hace falta).
+# El binding "DB" lo lee el código; el database_name solo es etiqueta visible en el dashboard.
+[[d1_databases]]
+binding = "DB"
+database_name = "rjj-trainer"
+database_id = "dfebcc43-a659-49c8-85a5-5239e5e16990"
+
+[vars]
+ALLOW_ORIGIN = "*"
+
+# Secrets a configurar con `wrangler secret put NOMBRE` (o vía upload-secrets.sh):
+#   ACCESS_TOKEN          → bearer token único, gate de la API
+#   ENCRYPTION_KEY        → base64 32 bytes, cifra credenciales Garmin
+#   VAPID_PUBLIC_KEY      → para enviar Web Push (debe coincidir con la del frontend)
+#   VAPID_PRIVATE_KEY
+#   VAPID_SUBJECT         → mailto:tu@email.com

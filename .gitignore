@@ -1,0 +1,23 @@
+# Dependencias
+node_modules/
+
+# Cloudflare Workers / Pages local
+.wrangler/
+dist/
+
+# Secrets locales (NUNCA subir)
+.dev.vars
+.dev.vars.local
+.env
+.env.*
+!.env.example
+!.dev.vars.example
+
+# OS / editor
+.DS_Store
+*.log
+.idea/
+.vscode/
+
+# Notas internas de roadmap (no se publican)
+_plan/

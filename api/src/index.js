@@ -1,0 +1,1435 @@
+// Worker — D1 + bearer token + cron coach.
+
+import { DB, toSqliteDate } from './db.js';
+import { encrypt } from './crypto.js';
+import { syncGarmin, garminCreateStrengthActivity, garminUpdateActivity } from './garmin.js';
+import { CyclingDB } from './cycling.js';
+import { generatePlan, getPlan } from './pt-engine.js';
+import { callCoach, parseNutrition, parseNutritionFromImage, nutritionCoachSuggest, buildContext, editGymSessionWithLLM } from './coach.js';
+import { sendWebPush } from './push.js';
+
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
+  });
+
+const cors = (env) => ({
+  'Access-Control-Allow-Origin': env.ALLOW_ORIGIN || '*',
+  'Access-Control-Allow-Methods': 'GET,POST,DELETE,PATCH,OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+});
+
+// Parsea ID de URL devolviendo null si no es entero válido (evita 500 por NaN).
+function parsePathId(s) {
+  const n = parseInt(s, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+// Body JSON con manejo seguro (devuelve {} en lugar de tirar 500).
+async function safeBody(req) {
+  try { return (await req.json()) || {}; } catch { return null; }
+}
+
+// Normaliza el array de sets devuelto por el LLM, filtrando entradas inválidas.
+function normalizeSets(arr) {
+  return (arr || []).map((s) => ({
+    reps: Number.isFinite(Number(s?.reps)) ? Number(s.reps) : null,
+    weight_kg: Number.isFinite(Number(s?.weight_kg)) ? Number(s.weight_kg) : null,
+  })).filter((s) => s.reps != null || s.weight_kg != null);
+}
+
+// Slug estable para exercise_key a partir de un nombre legible.
+function slugifyExercise(name) {
+  return String(name || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60) || 'ejercicio';
+}
+
+function authed(req, env) {
+  const h = req.headers.get('Authorization');
+  if (!h?.startsWith('Bearer ')) return false;
+  return h.slice(7) === env.ACCESS_TOKEN;
+}
+
+// Día lógico empieza a las 03:00. Si son las 02:30 todavía es "ayer".
+const logicalDayStartISO = () => {
+  const d = new Date();
+  if (d.getHours() < 3) d.setDate(d.getDate() - 1);
+  d.setHours(3, 0, 0, 0);
+  return d.toISOString();
+};
+const startOfDay = logicalDayStartISO;
+
+async function todayContext(db) {
+  const start = startOfDay();
+  const date = new Date().toISOString().slice(0, 10);
+  const [meals, workouts, daily, body] = await Promise.all([
+    db.mealsSince(start),
+    db.workoutsSince(start),
+    db.dailyFor(date),
+    db.bodyHistory(5),
+  ]);
+  return { meals, workouts, daily, body };
+}
+
+async function runCoachCheck(env, db) {
+  const profile = await db.getProfile();
+  if (!profile.notifications_enabled) return null;
+  if (!profile.push_subscription) return null;
+
+  const hour = new Date().getHours();
+  if (hour < (profile.checkin_start_hour ?? 8) || hour > (profile.checkin_end_hour ?? 23)) return null;
+
+  const { meals, workouts, daily, body } = await todayContext(db);
+  const ctx = buildContext(profile, daily, meals, workouts, body);
+
+  const reply = await callCoach(profile, [
+    { role: 'user', content: 'Estado actual:\n' + JSON.stringify(ctx, null, 2) +
+        '\n\nDecide si toca avisar. Si sí, devuelve {"notify":true,"title":"...","message":"..."}. Si no, {"notify":false}.' },
+  ], { jsonOnly: true, env });
+
+  let parsed;
+  try { parsed = JSON.parse(reply.match(/\{[\s\S]*\}/)?.[0] || reply); }
+  catch { return null; }
+  if (!parsed.notify) return null;
+
+  await db.addCoachMessage('coach', parsed.message || parsed.title, 'cron', 1);
+
+  try {
+    const sub = JSON.parse(profile.push_subscription);
+    await sendWebPush(env, sub, {
+      title: parsed.title || 'Coach',
+      body: parsed.message || '',
+      url: '/',
+    });
+  } catch (e) {
+    console.warn('push send failed', e.message);
+  }
+  return parsed;
+}
+
+function tryJson(s) { try { return s ? JSON.parse(s) : null; } catch { return null; } }
+
+// Procesa una comida via LLM y actualiza la fila. Se invoca vía ctx.waitUntil()
+// para no bloquear la respuesta. La fuente (texto/imagen) se preserva siempre.
+async function processMealLLM(env, mealId, { image, text }) {
+  const db = new DB(env.DB);
+  try {
+    const profile = await db.getProfile();
+    let out;
+    if (image) out = await parseNutritionFromImage(profile, image, env, text || null);
+    else out = await parseNutrition(profile, text, env);
+    const t = out.totals || {};
+    await env.DB.prepare(
+      `UPDATE meals SET description = ?, grams = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, raw = ?, status = 'done', error_msg = NULL WHERE id = ?`,
+    ).bind(
+      out.description || 'Comida',
+      t.grams || null,
+      t.calories || 0,
+      t.protein_g || 0,
+      t.carbs_g || 0,
+      t.fat_g || 0,
+      t.fiber_g || null,
+      JSON.stringify(out),
+      mealId,
+    ).run();
+  } catch (e) {
+    await env.DB.prepare(
+      `UPDATE meals SET status = 'failed', error_msg = ?, description = ? WHERE id = ?`,
+    ).bind(String(e.message || e).slice(0, 300), '❌ ' + (e.message || 'error LLM'), mealId).run();
+  }
+}
+
+async function handle(req, env, ctx) {
+  const url = new URL(req.url);
+  const p = url.pathname;
+  const method = req.method;
+
+  if (method === 'OPTIONS') return new Response(null, { headers: cors(env) });
+  if (p === '/api/health') return json({ ok: true }, 200, cors(env));
+
+  if (!authed(req, env)) return json({ error: 'unauthorized' }, 401, cors(env));
+
+  if (!env.DB) return json({ error: 'D1 binding "DB" no configurado' }, 500, cors(env));
+  const db = new DB(env.DB);
+
+  // --- Profile ---
+  if (p === '/api/profile' && method === 'GET') {
+    const prof = await db.getProfile();
+    // No exponer claves al cliente
+    delete prof.llm_api_key; delete prof.nutrition_api_key;
+    delete prof.garmin_email_enc; delete prof.garmin_password_enc;
+    return json(prof, 200, cors(env));
+  }
+  if (p === '/api/profile' && method === 'POST') {
+    const patch = await req.json();
+    delete patch.id;
+    // Si vienen claves nuevas, se actualizan; si vienen vacías, no.
+    for (const k of Object.keys(patch)) if (patch[k] === '' || patch[k] === undefined) delete patch[k];
+    await db.updateProfile(patch);
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  // --- Garmin ---
+  if (p === '/api/garmin/credentials' && method === 'POST') {
+    const { email, password } = await req.json();
+    const e = await encrypt(env, email);
+    const pw = await encrypt(env, password);
+    await db.updateProfile({ garmin_email_enc: e, garmin_password_enc: pw, garmin_last_error: null });
+    return json({ ok: true }, 200, cors(env));
+  }
+  if (p === '/api/garmin/sync' && method === 'POST') {
+    try {
+      const r = await syncGarmin(env, db);
+      return json({ ok: true, ...r }, 200, cors(env));
+    } catch (e) {
+      await db.updateProfile({ garmin_last_error: e.message });
+      return json({ error: e.message }, 500, cors(env));
+    }
+  }
+
+  // --- Meals ---
+  if (p === '/api/meals' && method === 'GET') {
+    const since = url.searchParams.get('since') || startOfDay();
+    return json(await db.mealsSince(since), 200, cors(env));
+  }
+  if (p === '/api/meals/parse' && method === 'POST') {
+    const profile = await db.getProfile();
+    const { text } = await req.json();
+    if (!text) return json({ error: 'falta text' }, 400, cors(env));
+    try {
+      const parsed = await parseNutrition(profile, text, env);
+      return json(parsed, 200, cors(env));
+    } catch (e) {
+      return json({ error: e.message }, 502, cors(env));
+    }
+  }
+
+  // Análisis foto SIN guardar (legacy) — devuelve desglose
+  if (p === '/api/meals/analyze-photo' && method === 'POST') {
+    const profile = await db.getProfile();
+    const { image, text } = await req.json();
+    if (!image) return json({ error: 'falta image' }, 400, cors(env));
+    try {
+      const out = await parseNutritionFromImage(profile, image, env, text || null);
+      return json(out, 200, cors(env));
+    } catch (e) {
+      return json({ error: e.message }, 502, cors(env));
+    }
+  }
+
+  // Endpoint unificado: foto, texto o ambos. SIN guardar — el cliente confirma con OK.
+  if (p === '/api/meals/analyze' && method === 'POST') {
+    const profile = await db.getProfile();
+    const { image, text } = await req.json();
+    if (!image && !text) return json({ error: 'falta foto o texto' }, 400, cors(env));
+    try {
+      const out = image
+        ? await parseNutritionFromImage(profile, image, env, text || null)
+        : await parseNutrition(profile, text, env);
+      return json(out, 200, cors(env));
+    } catch (e) {
+      return json({ error: e.message }, 502, cors(env));
+    }
+  }
+
+  // ── CAPTURE: guardado instantáneo + procesado LLM en background ──
+  // El cliente envía foto/texto, recibe la fila al instante (status='pending')
+  // y puede cerrar la app. El LLM se ejecuta vía ctx.waitUntil() y al terminar
+  // actualiza la fila (status='done' o 'failed'). La fuente (texto/imagen) se
+  // conserva siempre para reintentos posteriores.
+  if (p === '/api/meals/capture' && method === 'POST') {
+    const { image, text } = await req.json();
+    if (!image && !text) return json({ error: 'falta foto o texto' }, 400, cors(env));
+    const row = await db.d1.prepare(
+      `INSERT INTO meals (eaten_at, source, description, calories, protein_g, carbs_g, fat_g, status, source_text, source_image)
+       VALUES (datetime('now'), ?, ?, 0, 0, 0, 0, 'pending', ?, ?) RETURNING *`,
+    ).bind(
+      image ? 'photo' : 'text',
+      '⏳ Procesando…',
+      text || null,
+      image || null,
+    ).first();
+    // Lanza LLM en background — la respuesta ya se ha enviado
+    if (ctx?.waitUntil) {
+      ctx.waitUntil(processMealLLM(env, row.id, { image, text }));
+    } else {
+      // Fallback sin ctx (no debería pasar): procesa sincronamente
+      await processMealLLM(env, row.id, { image, text });
+    }
+    return json(row, 200, cors(env));
+  }
+
+  // Reintenta el análisis LLM sobre la fuente guardada
+  if (p.startsWith('/api/meals/') && p.endsWith('/retry') && method === 'POST') {
+    const id = parsePathId(p.split('/')[3]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const meal = await db.d1.prepare('SELECT source_text, source_image FROM meals WHERE id = ?').bind(id).first();
+    if (!meal) return json({ error: 'no existe' }, 404, cors(env));
+    if (!meal.source_text && !meal.source_image) return json({ error: 'sin datos fuente' }, 400, cors(env));
+    await db.d1.prepare("UPDATE meals SET status = 'pending', description = '⏳ Procesando…', error_msg = NULL WHERE id = ?").bind(id).run();
+    if (ctx?.waitUntil) ctx.waitUntil(processMealLLM(env, id, { image: meal.source_image, text: meal.source_text }));
+    else await processMealLLM(env, id, { image: meal.source_image, text: meal.source_text });
+    return json({ ok: true, id }, 200, cors(env));
+  }
+
+  // Edición manual (corrección por el usuario)
+  if (p.startsWith('/api/meals/') && method === 'PATCH') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const b = await req.json();
+    const fields = []; const vals = [];
+    for (const k of ['description', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'grams']) {
+      if (b[k] !== undefined) { fields.push(`${k} = ?`); vals.push(b[k]); }
+    }
+    if (!fields.length) return json({ ok: true }, 200, cors(env));
+    fields.push("status = 'done'"); fields.push("error_msg = NULL");
+    vals.push(id);
+    await db.d1.prepare(`UPDATE meals SET ${fields.join(', ')} WHERE id = ?`).bind(...vals).run();
+    const row = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(id).first();
+    return json(row, 200, cors(env));
+  }
+
+  // Coach nutricional: recibe foto(s) de carta + texto contexto. No persiste.
+  if (p === '/api/nutrition/coach-suggest' && method === 'POST') {
+    const body = await safeBody(req);
+    if (!body || !body.images?.length) return json({ error: 'falta imagen' }, 400, cors(env));
+    try {
+      const profile = await db.getProfile();
+      const start = startOfDay();
+      const today = new Date().toISOString().slice(0, 10);
+      const [meals, workouts, daily] = await Promise.all([
+        db.mealsSince(start),
+        db.workoutsSince(start),
+        db.dailyFor(today),
+      ]);
+      const totals = meals.reduce((a, m) => ({
+        calories: a.calories + (m.calories || 0),
+        protein_g: a.protein_g + (m.protein_g || 0),
+        carbs_g: a.carbs_g + (m.carbs_g || 0),
+        fat_g: a.fat_g + (m.fat_g || 0),
+      }), { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0 });
+      const w = Number(profile.weight_kg) || 75;
+      const h = Number(profile.height_cm) || 175;
+      const age = Number(profile.age) || 30;
+      const ppk = Number(profile.protein_per_kg) || 2.0;
+      const surplus = (Number(profile.surplus_pct) || 15) / 100;
+      const tdee = Math.round((10*w + 6.25*h - 5*age + 5) * 1.55 * (1 + surplus));
+      const targets = {
+        calories: profile.target_calories || tdee,
+        protein_g: profile.target_protein_g || Math.round(w * ppk),
+      };
+      const kcalBurned = Number(daily?.kcal_burned || 0);
+      const workoutSummaries = (workouts || []).map((w) => ({
+        type: w.type || 'entreno',
+        duration_min: w.duration_min,
+        calories: w.calories,
+        started_at: w.started_at,
+      }));
+      const localHour = new Date().getHours();
+      const mealHint = localHour < 11 ? 'desayuno'
+                     : localHour < 13 ? 'almuerzo media mañana'
+                     : localHour < 16 ? 'comida'
+                     : localHour < 19 ? 'merienda'
+                     : localHour < 22 ? 'cena'
+                     : 'tentempié nocturno';
+      const dayCtx = {
+        totals,
+        targets,
+        goal: profile.goal || 'maintain',
+        nowISO: new Date().toISOString(),
+        localHour,
+        mealHint,
+        kcalBurned,
+        workouts: workoutSummaries,
+        mealsCount: meals.length,
+      };
+      const recommendation = await nutritionCoachSuggest(profile, {
+        images: body.images,
+        contextText: body.context_text || '',
+        dayCtx,
+      }, env);
+      return json({ recommendation }, 200, cors(env));
+    } catch (e) {
+      return json({ error: e.message }, 502, cors(env));
+    }
+  }
+
+  // (Legacy) Análisis foto + guardado en una sola llamada
+  if (p === '/api/meals/photo' && method === 'POST') {
+    const profile = await db.getProfile();
+    const { image } = await req.json(); // dataURL "data:image/jpeg;base64,..."
+    if (!image) return json({ error: 'falta image' }, 400, cors(env));
+    // Inserta placeholder pendiente para que el frontend pueda mostrar spinner
+    const pending = await db.insertMeal({
+      source: 'photo', description: '⏳ Analizando…', calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0,
+      raw: { pending: true },
+    });
+    // Procesa síncrono — Worker tiene 30s, suficiente
+    try {
+      const out = await parseNutritionFromImage(profile, image, env);
+      const totals = out.totals || {};
+      // Update fila existente
+      await db.d1.prepare(
+        `UPDATE meals SET description = ?, grams = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, raw = ? WHERE id = ?`,
+      ).bind(
+        out.description || 'Comida',
+        totals.grams || null,
+        totals.calories || 0,
+        totals.protein_g || 0,
+        totals.carbs_g || 0,
+        totals.fat_g || 0,
+        totals.fiber_g || null,
+        JSON.stringify(out),
+        pending.id,
+      ).run();
+      const updated = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(pending.id).first();
+      return json(updated, 200, cors(env));
+    } catch (e) {
+      await db.d1.prepare(
+        `UPDATE meals SET description = ?, raw = ? WHERE id = ?`,
+      ).bind('❌ Error: ' + e.message, JSON.stringify({ error: e.message }), pending.id).run();
+      return json({ error: e.message, id: pending.id }, 502, cors(env));
+    }
+  }
+  if (p === '/api/meals' && method === 'POST') {
+    const m = await req.json();
+    const out = await db.insertMeal(m);
+    return json(out, 200, cors(env));
+  }
+  if (p.startsWith('/api/meals/') && method === 'DELETE') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    await db.deleteMeal(id);
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  // --- Workouts ---
+  if (p === '/api/workouts' && method === 'GET') {
+    const since = url.searchParams.get('since') || startOfDay();
+    return json(await db.workoutsSince(since), 200, cors(env));
+  }
+  if (p === '/api/workouts' && method === 'POST') {
+    const w = await req.json();
+    if (!w.started_at) w.started_at = new Date().toISOString();
+    return json(await db.insertWorkout(w), 200, cors(env));
+  }
+
+  // --- Body ---
+  if (p === '/api/body' && method === 'GET') {
+    return json(await db.bodyHistory(60), 200, cors(env));
+  }
+  if (p === '/api/body' && method === 'POST') {
+    const b = await req.json();
+    const row = await db.insertBody(b);
+    // si trae weight_kg / body_fat_pct, propagar al profile como "actual"
+    const patch = {};
+    if (b.weight_kg) patch.weight_kg = b.weight_kg;
+    if (b.body_fat_pct) patch.body_fat_pct = b.body_fat_pct;
+    if (Object.keys(patch).length) await db.updateProfile(patch);
+    return json(row, 200, cors(env));
+  }
+
+  // --- Stats: días con kcal, proteína, peso, semáforo ---
+  if (p === '/api/stats/days' && method === 'GET') {
+    const n = Math.min(parseInt(url.searchParams.get('n') || '30', 10), 90);
+    const profile = await db.getProfile();
+    const w = Number(profile.weight_kg) || 75;
+    const h = Number(profile.height_cm) || 175;
+    const age = Number(profile.age) || 30;
+    const ppk = Number(profile.protein_per_kg) || 2.0;
+    const surplus = (Number(profile.surplus_pct) || 15) / 100;
+    const tdee = Math.round((10 * w + 6.25 * h - 5 * age + 5) * 1.55 * (1 + surplus));
+    const targetKcal = profile.target_calories || tdee;
+    const targetProt = profile.target_protein_g || Math.round(w * ppk);
+
+    // Trae meals + body_log + daily_summary últimos N días en una pasada
+    const sinceSql = toSqliteDate(new Date(Date.now() - n * 86400000).toISOString());
+    const [mealsRes, bodyRes, dailyRes] = await Promise.all([
+      // Bucketing por día lógico (resta 3h antes de extraer la fecha)
+      db.d1.prepare(
+        "SELECT date(datetime(eaten_at, '-3 hours')) AS d, SUM(calories) AS kcal, SUM(protein_g) AS prot FROM meals WHERE eaten_at >= ? GROUP BY d",
+      ).bind(sinceSql).all(),
+      db.d1.prepare("SELECT date(datetime(measured_at, '-3 hours')) AS d, weight_kg, body_fat_pct FROM body_log WHERE measured_at >= ? ORDER BY measured_at ASC").bind(sinceSql).all(),
+      db.d1.prepare("SELECT date AS d, calories_burned, steps FROM daily_summary WHERE date >= date('now', ?)").bind(`-${n} days`).all(),
+    ]);
+    const byDateMeal = Object.fromEntries((mealsRes.results || []).map((r) => [r.d, r]));
+    const byDateBody = {};
+    for (const r of (bodyRes.results || [])) byDateBody[r.d] = r;
+    const byDateDaily = Object.fromEntries((dailyRes.results || []).map((r) => [r.d, r]));
+
+    // Construye array de fechas
+    const days = [];
+    for (let i = n - 1; i >= 0; i--) {
+      const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i);
+      const dStr = d.toISOString().slice(0, 10);
+      const m = byDateMeal[dStr];
+      const b = byDateBody[dStr];
+      const ds = byDateDaily[dStr];
+      const kcal = Math.round(m?.kcal || 0);
+      const prot = Math.round(m?.prot || 0);
+      const burned = Math.round(ds?.calories_burned || 0);
+      // Semáforo
+      let rating = 'gray';
+      if (kcal > 0) {
+        const kdiff = Math.abs(kcal - targetKcal) / targetKcal;
+        const pdiff = prot / targetProt;
+        if (kdiff < 0.10 && pdiff >= 0.90) rating = 'green';
+        else if (kdiff < 0.25 && pdiff >= 0.70) rating = 'yellow';
+        else rating = 'red';
+      }
+      days.push({
+        date: dStr,
+        kcal_in: kcal,
+        protein_g: prot,
+        kcal_burned: burned,
+        kcal_target: targetKcal,
+        protein_target: targetProt,
+        weight_kg: b?.weight_kg ?? null,
+        body_fat_pct: b?.body_fat_pct ?? null,
+        rating,
+      });
+    }
+    return json({ days, target_kcal: targetKcal, target_protein_g: targetProt }, 200, cors(env));
+  }
+
+  // --- Daily summary upsert manual (kcal quemadas mientras Garmin no funciona) ---
+  if (p === '/api/daily' && method === 'POST') {
+    const body = await req.json();
+    const date = body.date || new Date().toISOString().slice(0, 10);
+    const patch = {};
+    for (const k of ['steps','calories_burned','resting_hr','avg_hr','sleep_minutes','sleep_quality']) {
+      if (body[k] != null) patch[k] = body[k];
+    }
+    await db.upsertDaily(date, patch);
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  // --- Today summary ---
+  if (p === '/api/today' && method === 'GET') {
+    const ctx = await todayContext(db);
+    return json(ctx, 200, cors(env));
+  }
+
+  // --- Coach ---
+  if (p === '/api/coach/chat' && method === 'POST') {
+    const profile = await db.getProfile();
+    const { message } = await req.json();
+    const { meals, workouts, daily, body } = await todayContext(db);
+    const ctx = buildContext(profile, daily, meals, workouts, body);
+    const history = await db.lastCoachMessages(10);
+    const messages = [
+      { role: 'user', content: 'Contexto actual:\n' + JSON.stringify(ctx) },
+      ...history,
+      { role: 'user', content: message },
+    ];
+    const reply = await callCoach(profile, messages, { env });
+    await db.addCoachMessage('user', message, 'user_chat');
+    await db.addCoachMessage('coach', reply, 'user_chat');
+    return json({ reply }, 200, cors(env));
+  }
+  if (p === '/api/coach/check' && method === 'POST') {
+    const r = await runCoachCheck(env, db).catch((e) => ({ error: e.message }));
+    return json(r || { ok: true, notify: false }, 200, cors(env));
+  }
+
+  // --- Push ---
+  if (p === '/api/push/subscribe' && method === 'POST') {
+    const sub = await req.json();
+    await db.updateProfile({ push_subscription: JSON.stringify(sub) });
+    return json({ ok: true }, 200, cors(env));
+  }
+  if (p === '/api/push/test' && method === 'POST') {
+    const profile = await db.getProfile();
+    if (!profile.push_subscription) return json({ error: 'sin subscription' }, 400, cors(env));
+    const sub = JSON.parse(profile.push_subscription);
+    await sendWebPush(env, sub, { title: 'Coach', body: 'Test funcionando ✔', url: '/' });
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  // ============= GYM COACH =============
+
+  // Catálogo de programas (de momento devolvemos el manifest hardcodeado;
+  // los JSONs viven en /data/programs/ del frontend)
+  if (p === '/api/gym/programs' && method === 'GET') {
+    return json({
+      programs: [
+        {
+          key: 'mass-functional',
+          name: 'Mass Functional · Atlético',
+          summary: 'Hipertrofia funcional. 5 días/semana, 1h máx. Pesos arrancan con base sugerida y progresan según tu rendimiento real.',
+          image: '🏋️',
+          level: 'intermedio',
+          schedule: ['push','legs','back','fullbody','upper-heavy'],
+          phases_count: 2,
+        },
+      ],
+    }, 200, cors(env));
+  }
+
+  if (p === '/api/gym/active' && method === 'GET') {
+    const r = await db.d1.prepare('SELECT * FROM gym_user_program WHERE id = 1').first();
+    if (!r) return json({ active: null }, 200, cors(env));
+    // Adjunta resumen de sesiones realizadas
+    const { results: sessions } = await db.d1.prepare(
+      'SELECT id, day_key, day_index, started_at, ended_at, status FROM gym_session ORDER BY id DESC LIMIT 30'
+    ).all();
+    return json({ active: r, sessions }, 200, cors(env));
+  }
+
+  if (p === '/api/gym/select' && method === 'POST') {
+    const body = await req.json();
+    if (!body.program_key) return json({ error: 'falta program_key' }, 400, cors(env));
+    // ¿Programa actual ya es el mismo? → preservar progreso
+    const current = await db.d1.prepare('SELECT program_key, current_day_index FROM gym_user_program WHERE id = 1').first();
+    const sameProgram = current && current.program_key === body.program_key;
+
+    // Snapshot solo si cambia o aún no hay versión
+    let versionId = null;
+    if (body.program_json && !sameProgram) {
+      const last = await db.d1.prepare(
+        'SELECT MAX(version) AS v FROM gym_program_version WHERE program_key = ?'
+      ).bind(body.program_key).first();
+      const nextVersion = (last?.v || 0) + 1;
+      const row = await db.d1.prepare(
+        `INSERT INTO gym_program_version (program_key, version, json_snapshot, reason)
+         VALUES (?, ?, ?, ?) RETURNING id`,
+      ).bind(body.program_key, nextVersion, JSON.stringify(body.program_json), 'select').first();
+      versionId = row?.id;
+    }
+    if (sameProgram) {
+      // Solo refrescar metadata, NO tocar day_index ni started_at
+      await db.d1.prepare(
+        `UPDATE gym_user_program SET equipment_text = COALESCE(?, equipment_text),
+         profile_snapshot = COALESCE(?, profile_snapshot) WHERE id = 1`,
+      ).bind(
+        body.equipment_text || null,
+        body.profile_snapshot ? JSON.stringify(body.profile_snapshot) : null,
+      ).run();
+    } else {
+      await db.d1.prepare(
+        `INSERT INTO gym_user_program (id, program_key, equipment_text, profile_snapshot, started_at, current_day_index, current_version_id)
+         VALUES (1, ?, ?, ?, datetime('now'), 0, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           program_key = excluded.program_key,
+           equipment_text = excluded.equipment_text,
+           profile_snapshot = excluded.profile_snapshot,
+           current_day_index = 0,
+           current_version_id = excluded.current_version_id,
+           started_at = datetime('now')`,
+      ).bind(
+        body.program_key,
+        body.equipment_text || null,
+        body.profile_snapshot ? JSON.stringify(body.profile_snapshot) : null,
+        versionId,
+      ).run();
+    }
+    return json({ ok: true, version_id: versionId, preserved: sameProgram }, 200, cors(env));
+  }
+
+  // Últimos pesos por exercise_key — para precargar el peso real anterior en cada serie
+  if (p === '/api/gym/last-weights' && method === 'GET') {
+    const { results } = await db.d1.prepare(
+      `SELECT exercise_key, weight_kg, completed_at FROM gym_set
+       WHERE id IN (
+         SELECT MAX(id) FROM gym_set
+         WHERE exercise_key IS NOT NULL AND weight_kg IS NOT NULL
+         GROUP BY exercise_key
+       )`
+    ).all();
+    const map = {};
+    for (const r of (results || [])) map[r.exercise_key] = { weight_kg: r.weight_kg, at: r.completed_at };
+    return json(map, 200, cors(env));
+  }
+
+  // Histórico de un ejercicio (para comparar entre versiones)
+  if (p === '/api/gym/exercise-history' && method === 'GET') {
+    const key = url.searchParams.get('key');
+    if (!key) return json({ error: 'falta key' }, 400, cors(env));
+    const { results } = await db.d1.prepare(
+      `SELECT s.id AS set_id, s.session_id, s.set_index, s.reps_target, s.reps_done,
+              s.weight_kg, s.completed_at, ses.day_key
+         FROM gym_set s
+         JOIN gym_session ses ON ses.id = s.session_id
+         WHERE s.exercise_key = ? ORDER BY s.completed_at DESC LIMIT 60`
+    ).bind(key).all();
+    return json({ results }, 200, cors(env));
+  }
+
+  // Calendario: array de {date, status} para el mes pedido
+  if (p === '/api/gym/calendar' && method === 'GET') {
+    const month = url.searchParams.get('month') || new Date().toISOString().slice(0, 7);
+    const start = `${month}-01`;
+    const next = new Date(start); next.setMonth(next.getMonth() + 1);
+    const end = next.toISOString().slice(0, 10);
+    const { results } = await db.d1.prepare(
+      `SELECT
+         date(s.started_at) AS d,
+         s.status, s.day_key, s.day_index, s.id, s.started_at, s.ended_at,
+         (SELECT COUNT(*) FROM gym_set g WHERE g.session_id = s.id) AS sets_count,
+         (SELECT COUNT(DISTINCT COALESCE(g.exercise_key, g.exercise_name)) FROM gym_set g WHERE g.session_id = s.id) AS exercises_count
+       FROM gym_session s
+       WHERE date(s.started_at) >= ? AND date(s.started_at) < ?
+       ORDER BY s.started_at`
+    ).bind(start, end).all();
+    return json({ month, sessions: results || [] }, 200, cors(env));
+  }
+
+  if (p === '/api/gym/session/start' && method === 'POST') {
+    const { program_key, day_key, day_index } = await req.json();
+    if (!program_key || !day_key) return json({ error: 'faltan program_key/day_key' }, 400, cors(env));
+    // Reusa cualquier sesión activa de HOY para no duplicar (resume idempotente)
+    const existing = await db.d1.prepare(
+      "SELECT * FROM gym_session WHERE status = 'active' AND date(started_at) = date('now') ORDER BY id DESC LIMIT 1",
+    ).first();
+    if (existing) return json({ ...existing, resumed: true }, 200, cors(env));
+    const profile = await db.getProfile();
+    const versionId = profile.current_version_id || null;
+    const row = await db.d1.prepare(
+      `INSERT INTO gym_session (program_key, day_key, day_index, program_version_id, started_at, status)
+       VALUES (?, ?, ?, ?, datetime('now'), 'active') RETURNING *`,
+    ).bind(program_key, day_key, day_index ?? null, versionId).first();
+
+    // Best-effort: registrar inicio en Garmin (no bloquea si falla)
+    let garminActivityId = null;
+    if (profile.garmin_email_enc) {
+      try {
+        garminActivityId = await garminCreateStrengthActivity(env, db, {
+          startISO: row.started_at + 'Z',
+          durationSec: 60, // placeholder; se actualiza al finalizar
+          name: `Gym · ${day_key}`,
+        });
+        if (garminActivityId) {
+          await db.d1.prepare(
+            'UPDATE gym_session SET garmin_activity_id = ? WHERE id = ?'
+          ).bind(String(garminActivityId), row.id).run();
+        }
+      } catch (e) {
+        console.warn('garmin activity create skipped:', e.message);
+      }
+    }
+    return json({ ...row, garmin_activity_id: garminActivityId }, 200, cors(env));
+  }
+
+  if (p === '/api/gym/session/end' && method === 'POST') {
+    const { id, notes, partial } = await req.json();
+    if (!id) return json({ error: 'falta id' }, 400, cors(env));
+    const sess = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
+    const status = partial ? 'partial' : 'done';
+    await db.d1.prepare(
+      `UPDATE gym_session SET ended_at = datetime('now'), status = ?, notes = ? WHERE id = ?`,
+    ).bind(status, notes || null, id).run();
+    // Avanzar siempre el day_index (la próxima sesión es el siguiente día programado)
+    await db.d1.prepare(
+      `UPDATE gym_user_program SET current_day_index = (current_day_index + 1) WHERE id = 1`,
+    ).run();
+
+    // Actualizar duración + kcal estimadas en Garmin si la creamos
+    if (sess?.garmin_activity_id) {
+      try {
+        const startMs = new Date(sess.started_at + 'Z').getTime();
+        const durationSec = Math.round((Date.now() - startMs) / 1000);
+        // Estimación: ~6 kcal/min para fuerza moderada en hombre 70kg
+        const calories = Math.round((durationSec / 60) * 6);
+        await garminUpdateActivity(env, db, {
+          activityId: sess.garmin_activity_id,
+          durationSec,
+          calories,
+        });
+      } catch (e) {
+        console.warn('garmin activity update skipped:', e.message);
+      }
+    }
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  if (p === '/api/gym/set' && method === 'POST') {
+    const s = await req.json();
+    if (!s.session_id) return json({ error: 'falta session_id' }, 400, cors(env));
+    const row = await db.d1.prepare(
+      `INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_target, reps_done, weight_kg, rir, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now')) RETURNING *`,
+    ).bind(
+      s.session_id, s.exercise_key || null, s.exercise_name || null,
+      s.set_index || 0, s.reps_target || null, s.reps_done || null,
+      s.weight_kg || null, s.rir || null,
+    ).first();
+    return json(row, 200, cors(env));
+  }
+
+  if (p.startsWith('/api/gym/set/') && method === 'DELETE') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env));
+    await db.d1.prepare('DELETE FROM gym_set WHERE id = ?').bind(id).run();
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  if (p.startsWith('/api/gym/session/') && method === 'DELETE') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env));
+    await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ?').bind(id).run();
+    await db.d1.prepare('DELETE FROM gym_event WHERE session_id = ?').bind(id).run();
+    await db.d1.prepare('DELETE FROM gym_session WHERE id = ?').bind(id).run();
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  if (p.startsWith('/api/gym/session/') && method === 'GET') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env));
+    const session = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
+    if (!session) return json({ error: 'no encontrada' }, 404, cors(env));
+    const { results: sets } = await db.d1.prepare(
+      'SELECT * FROM gym_set WHERE session_id = ? ORDER BY completed_at, set_index',
+    ).bind(id).all();
+    const { results: events } = await db.d1.prepare(
+      'SELECT id, block_index, block_type, planned_sec, actual_sec, started_at, ended_at FROM gym_event WHERE session_id = ? ORDER BY started_at',
+    ).bind(id).all();
+    const startMs = session.started_at ? new Date(session.started_at + 'Z').getTime() : null;
+    const endMs = session.ended_at ? new Date(session.ended_at + 'Z').getTime() : Date.now();
+    const durationSec = startMs ? Math.max(0, Math.round((endMs - startMs) / 1000)) : null;
+    const calories = durationSec ? Math.round((durationSec / 60) * 6) : null;
+    const totalVolume = (sets || []).reduce((sum, s) => sum + ((s.reps_done || 0) * (s.weight_kg || 0)), 0);
+    return json({
+      session: { ...session, duration_sec: durationSec, calories, total_volume_kg: Math.round(totalVolume) },
+      sets: sets || [],
+      events: events || [],
+    }, 200, cors(env));
+  }
+
+  // Editor de sesión vía LLM: recibe instrucción en lenguaje natural y aplica operaciones.
+  if (/^\/api\/gym\/session\/\d+\/edit$/.test(p) && method === 'POST') {
+    const id = parsePathId(p.split('/')[4]);
+    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env));
+    const body = await safeBody(req);
+    const instruction = (body?.instruction || '').trim();
+    if (!instruction) return json({ error: 'falta instrucción' }, 400, cors(env));
+
+    const session = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
+    if (!session) return json({ error: 'no encontrada' }, 404, cors(env));
+    const { results: sets } = await db.d1.prepare(
+      'SELECT * FROM gym_set WHERE session_id = ? ORDER BY completed_at, set_index, id',
+    ).bind(id).all();
+
+    // Numerar ejercicios E1, E2… agrupando por exercise_key (fallback a name) en orden de aparición.
+    const groups = [];
+    const seen = new Map();
+    for (const s of (sets || [])) {
+      const key = (s.exercise_key || s.exercise_name || 'unknown').toString();
+      if (!seen.has(key)) {
+        seen.set(key, groups.length);
+        groups.push({
+          exercise_index: groups.length + 1,
+          exercise_key: s.exercise_key || null,
+          exercise_name: s.exercise_name || key,
+          sets: [],
+        });
+      }
+      const g = groups[seen.get(key)];
+      g.sets.push({
+        set_label: `E${g.exercise_index}.${g.sets.length + 1}`,
+        set_index_in_exercise: g.sets.length,
+        reps_done: s.reps_done,
+        weight_kg: s.weight_kg,
+        _row_id: s.id,
+      });
+    }
+    const snapshot = {
+      session: {
+        id: session.id,
+        day_key: session.day_key,
+        started_at: session.started_at,
+        status: session.status,
+      },
+      exercises: groups.map((g) => ({
+        exercise_index: g.exercise_index,
+        name: g.exercise_name,
+        sets: g.sets.map((s) => ({
+          label: s.set_label,
+          set_index: s.set_index_in_exercise,
+          reps: s.reps_done,
+          weight_kg: s.weight_kg,
+        })),
+      })),
+    };
+
+    const profile = await db.getProfile();
+    let result;
+    try {
+      result = await editGymSessionWithLLM(profile, snapshot, instruction, env);
+    } catch (e) {
+      return json({ error: e.message }, 502, cors(env));
+    }
+    if (result.error) return json({ error: result.error }, 200, cors(env));
+
+    // Aplicar operaciones de forma defensiva. Si una operación falla validación, abortamos sin tocar nada.
+    const ops = result.operations || [];
+    const validOps = [];
+    for (const op of ops) {
+      if (!op || typeof op !== 'object' || !op.op) continue;
+      const idx = Number(op.exercise_index);
+      const group = Number.isFinite(idx) ? groups[idx - 1] : null;
+      switch (op.op) {
+        case 'replace_exercise':
+          if (!group || !Array.isArray(op.sets) || op.sets.length === 0) continue;
+          validOps.push({ kind: 'replace_exercise', group, name: String(op.name || group.exercise_name), sets: normalizeSets(op.sets) });
+          break;
+        case 'delete_exercise':
+          if (!group) continue;
+          validOps.push({ kind: 'delete_exercise', group });
+          break;
+        case 'edit_set': {
+          if (!group) continue;
+          const si = Number(op.set_index);
+          const target = group.sets[si];
+          if (!target) continue;
+          const reps = op.reps != null ? Number(op.reps) : target.reps_done;
+          const weight = op.weight_kg != null ? Number(op.weight_kg) : target.weight_kg;
+          validOps.push({ kind: 'edit_set', row_id: target._row_id, reps, weight });
+          break;
+        }
+        case 'delete_set': {
+          if (!group) continue;
+          const si = Number(op.set_index);
+          const target = group.sets[si];
+          if (!target) continue;
+          validOps.push({ kind: 'delete_set', row_id: target._row_id });
+          break;
+        }
+        case 'add_set': {
+          if (!group) continue;
+          const reps = op.reps != null ? Number(op.reps) : (group.sets[group.sets.length - 1]?.reps_done ?? null);
+          const weight = op.weight_kg != null ? Number(op.weight_kg) : (group.sets[group.sets.length - 1]?.weight_kg ?? null);
+          validOps.push({ kind: 'add_set', group, reps, weight });
+          break;
+        }
+        case 'add_exercise':
+          if (!Array.isArray(op.sets) || op.sets.length === 0 || !op.name) continue;
+          validOps.push({ kind: 'add_exercise', name: String(op.name), sets: normalizeSets(op.sets) });
+          break;
+        default:
+          continue;
+      }
+    }
+
+    if (validOps.length === 0) {
+      return json({ error: 'No he podido convertir tu instrucción en cambios aplicables. Sé más concreto (ej: "sustituye E1 por press banca 3x10 a 50kg").' }, 200, cors(env));
+    }
+
+    // Aplicar
+    let applied = 0;
+    for (const op of validOps) {
+      try {
+        if (op.kind === 'replace_exercise') {
+          await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ? AND COALESCE(exercise_key, exercise_name) = COALESCE(?, ?)')
+            .bind(id, op.group.exercise_key, op.group.exercise_name).run();
+          const newKey = slugifyExercise(op.name);
+          for (let i = 0; i < op.sets.length; i++) {
+            await db.d1.prepare(
+              'INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?)',
+            ).bind(id, newKey, op.name, i, op.sets[i].reps, op.sets[i].weight_kg).run();
+          }
+        } else if (op.kind === 'delete_exercise') {
+          await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ? AND COALESCE(exercise_key, exercise_name) = COALESCE(?, ?)')
+            .bind(id, op.group.exercise_key, op.group.exercise_name).run();
+        } else if (op.kind === 'edit_set') {
+          await db.d1.prepare('UPDATE gym_set SET reps_done = ?, weight_kg = ? WHERE id = ? AND session_id = ?')
+            .bind(op.reps, op.weight, op.row_id, id).run();
+        } else if (op.kind === 'delete_set') {
+          await db.d1.prepare('DELETE FROM gym_set WHERE id = ? AND session_id = ?').bind(op.row_id, id).run();
+        } else if (op.kind === 'add_set') {
+          const nextIdx = op.group.sets.length;
+          await db.d1.prepare(
+            'INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?)',
+          ).bind(id, op.group.exercise_key, op.group.exercise_name, nextIdx, op.reps, op.weight).run();
+        } else if (op.kind === 'add_exercise') {
+          const newKey = slugifyExercise(op.name);
+          for (let i = 0; i < op.sets.length; i++) {
+            await db.d1.prepare(
+              'INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?)',
+            ).bind(id, newKey, op.name, i, op.sets[i].reps, op.sets[i].weight_kg).run();
+          }
+        }
+        applied++;
+      } catch (e) {
+        console.warn('apply op failed', op.kind, e?.message);
+      }
+    }
+
+    return json({ ok: true, applied, total: validOps.length, summary: result.summary }, 200, cors(env));
+  }
+
+  if (p === '/api/gym/sessions' && method === 'DELETE') {
+    const date = url.searchParams.get('date');
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'date YYYY-MM-DD requerido' }, 400, cors(env));
+    const { results: ids } = await db.d1.prepare(
+      "SELECT id FROM gym_session WHERE date(started_at) = ?",
+    ).bind(date).all();
+    const idList = (ids || []).map((r) => r.id);
+    if (idList.length === 0) return json({ ok: true, deleted: 0 }, 200, cors(env));
+    const placeholders = idList.map(() => '?').join(',');
+    await db.d1.prepare(`DELETE FROM gym_set WHERE session_id IN (${placeholders})`).bind(...idList).run();
+    await db.d1.prepare(`DELETE FROM gym_event WHERE session_id IN (${placeholders})`).bind(...idList).run();
+    await db.d1.prepare(`DELETE FROM gym_session WHERE id IN (${placeholders})`).bind(...idList).run();
+    return json({ ok: true, deleted: idList.length }, 200, cors(env));
+  }
+
+  if (p === '/api/gym/event' && method === 'POST') {
+    const e = await req.json();
+    if (!e.session_id) return json({ error: 'falta session_id' }, 400, cors(env));
+    await db.d1.prepare(
+      `INSERT INTO gym_event (session_id, block_index, block_type, planned_sec, actual_sec, started_at, ended_at, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      e.session_id, e.block_index ?? null, e.block_type || null,
+      e.planned_sec ?? null, e.actual_sec ?? null,
+      e.started_at || null, e.ended_at || null,
+      e.payload ? JSON.stringify(e.payload) : null,
+    ).run();
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  // ============= EVALUACIÓN NUTRICIONAL (LLM, bajo demanda) =============
+  if (p === '/api/nutrition/evaluations' && method === 'GET') {
+    const n = Math.min(parseInt(url.searchParams.get('n') || '6', 10), 20);
+    const { results } = await db.d1.prepare(
+      `SELECT id, evaluated_at, period_start, period_end, score, summary, strengths, issues, recommendations
+       FROM nutrition_evaluation ORDER BY evaluated_at DESC LIMIT ?`,
+    ).bind(n).all();
+    const list = (results || []).map((r) => ({
+      ...r,
+      strengths: tryJson(r.strengths) || [],
+      issues: tryJson(r.issues) || [],
+      recommendations: tryJson(r.recommendations) || [],
+    }));
+    return json({ evaluations: list }, 200, cors(env));
+  }
+
+  if (p === '/api/nutrition/evaluate' && method === 'POST') {
+    const body = await req.json().catch(() => ({}));
+    const days = Math.min(parseInt(body.days || 7, 10), 14);
+    const profile = await db.getProfile();
+    const w = Number(profile.weight_kg) || 75;
+    const ppk = Number(profile.protein_per_kg) || 2.0;
+    const targetProt = profile.target_protein_g || Math.round(w * ppk);
+    const targetKcal = profile.target_calories || 3200;
+
+    const periodEnd = new Date().toISOString().slice(0, 10);
+    const periodStart = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+
+    // Agrega meals del periodo
+    const { results: meals } = await db.d1.prepare(
+      "SELECT date(datetime(eaten_at, '-3 hours')) AS d, description, calories, protein_g, carbs_g, fat_g, fiber_g FROM meals WHERE eaten_at >= ? ORDER BY eaten_at",
+    ).bind(periodStart + ' 00:00:00').all();
+
+    // Agrupa por día
+    const byDay = {};
+    for (const m of meals || []) {
+      if (!byDay[m.d]) byDay[m.d] = { kcal: 0, prot: 0, carbs: 0, fat: 0, fiber: 0, items: [] };
+      byDay[m.d].kcal += m.calories || 0;
+      byDay[m.d].prot += m.protein_g || 0;
+      byDay[m.d].carbs += m.carbs_g || 0;
+      byDay[m.d].fat += m.fat_g || 0;
+      byDay[m.d].fiber += m.fiber_g || 0;
+      byDay[m.d].items.push(m.description || '');
+    }
+    const dayRows = Object.entries(byDay).map(([d, v]) => ({
+      d,
+      kcal: Math.round(v.kcal),
+      prot: Math.round(v.prot),
+      carbs: Math.round(v.carbs),
+      fat: Math.round(v.fat),
+      fiber: Math.round(v.fiber),
+      items_summary: v.items.slice(0, 12).join(' · '),
+    }));
+
+    // Contexto: últimas 3 evaluaciones para evolución y no repetir consejos
+    const { results: prevEvals } = await db.d1.prepare(
+      `SELECT period_start, period_end, score, summary, recommendations
+       FROM nutrition_evaluation ORDER BY evaluated_at DESC LIMIT 3`,
+    ).all();
+    const previous = (prevEvals || []).map((e) => ({
+      period: `${e.period_start}..${e.period_end}`,
+      score: e.score,
+      summary: e.summary,
+      recommendations: tryJson(e.recommendations) || [],
+    }));
+
+    const ctx = {
+      goal: 'ganar masa muscular sostenible · perfil atlético',
+      target_kcal: targetKcal,
+      target_protein_g: targetProt,
+      period: { start: periodStart, end: periodEnd, days },
+      days: dayRows,
+      previous_evaluations: previous,
+    };
+
+    const sys = `Eres el nutricionista personal de RJJ. Evalúas su patrón de alimentación reciente.
+
+REGLAS:
+- Razonable y progresivo. Si hay 2 cervezas hoy, sugiere reducir a 1, no abstinencia.
+- Si en evaluaciones pasadas ya recomendaste algo similar, comprueba progreso y reconócelo.
+- Habla en español, directo, sin moralizar.
+- Considera el objetivo (ganar masa, kcal y proteína target).
+- Detecta patrones: déficit proteína, exceso azúcar/alcohol, falta fibra, comidas saltadas, días con muy pocas kcal.
+
+Devuelve EXACTAMENTE este JSON (sin markdown):
+{
+  "score": 0..100,
+  "summary": "frase 15-25 palabras del estado general",
+  "strengths": ["string corta", ...],
+  "issues": ["string corta", ...],
+  "recommendations": [{"action":"qué hacer concreto y pequeño","why":"por qué importa","priority":1|2|3}]
+}
+
+priority: 1=clave (la primera que harías), 2=importante, 3=nice-to-have. Máximo 4 recomendaciones.`;
+    const usr = `Mi semana:\n\n${JSON.stringify(ctx, null, 2)}\n\nEvalúa y devuelve SOLO el JSON.`;
+
+    let parsed;
+    try {
+      const reply = await callCoach(profile, [
+        { role: 'system', content: sys },
+        { role: 'user', content: usr },
+      ], { jsonOnly: true, env });
+      const m = reply.match(/\{[\s\S]*\}/);
+      parsed = JSON.parse(m ? m[0] : reply);
+      parsed._raw = reply;
+    } catch (e) {
+      return json({ error: 'LLM falló: ' + e.message }, 502, cors(env));
+    }
+
+    const row = await db.d1.prepare(
+      `INSERT INTO nutrition_evaluation (period_start, period_end, score, summary, strengths, issues, recommendations, raw)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+    ).bind(
+      periodStart, periodEnd,
+      Number(parsed.score) || 0,
+      String(parsed.summary || ''),
+      JSON.stringify(parsed.strengths || []),
+      JSON.stringify(parsed.issues || []),
+      JSON.stringify(parsed.recommendations || []),
+      String(parsed._raw || ''),
+    ).first();
+    return json({
+      ...row,
+      strengths: parsed.strengths || [],
+      issues: parsed.issues || [],
+      recommendations: parsed.recommendations || [],
+    }, 200, cors(env));
+  }
+
+  // ============= REGISTRAR ENTRENO MANUAL (LLM parse) =============
+  if (p === '/api/gym/manual-log' && method === 'POST') {
+    const { text } = await req.json();
+    if (!text || !text.trim()) return json({ error: 'falta text' }, 400, cors(env));
+    const profile = await db.getProfile();
+    const today = new Date().toISOString().slice(0, 10);
+    const sys = `Parseas un entreno descrito por el usuario en lenguaje natural (puede venir de dictado por voz, así que sé tolerante con errores).
+
+Devuelve EXACTAMENTE este JSON (sin markdown):
+{
+  "date": "YYYY-MM-DD",
+  "day_key": "push|pull|back|legs|fullbody|upper-heavy",
+  "sets": [
+    {"exercise_key": "string-kebab", "exercise_name": "Texto humano", "set_index": 0, "reps_target": "10", "reps_done": 10, "weight_kg": 20, "rir": null}
+  ],
+  "notes": "frase opcional con detalles que no encajan en sets"
+}
+
+REGLAS:
+- Si el usuario dice "ayer" toma fecha = ${today} - 1 día. "Hoy" = ${today}. Si dice una fecha explícita, úsala.
+- day_key: deduce el grupo principal del entreno (push, pull, back, legs, fullbody, upper-heavy).
+- Genera un set por cada serie ejecutada. set_index empieza en 0 por cada exercise.
+- exercise_key: kebab-case corto (ej: "db-bench", "goblet-squat", "db-row"). Si no estás seguro, inventa uno consistente.
+- weight_kg: número en kg. Si dice "20 kilos", weight_kg=20. Si no menciona peso, déjalo null.
+- reps_done: número entero ejecutado. Si no se sabe, igual a reps_target parseado.
+- Tolera dictado: "veinte kilos" = 20, "cuatro por diez" = 4 series de 10 reps.`;
+    const usr = `Texto del usuario:\n"""${text}"""\n\nDevuelve SOLO el JSON.`;
+    let parsed;
+    try {
+      const reply = await callCoach(profile, [
+        { role: 'system', content: sys },
+        { role: 'user', content: usr },
+      ], { jsonOnly: true, env });
+      const m = reply.match(/\{[\s\S]*\}/);
+      parsed = JSON.parse(m ? m[0] : reply);
+    } catch (e) {
+      return json({ error: 'LLM no pudo parsear: ' + e.message }, 502, cors(env));
+    }
+    const date = parsed.date && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : today;
+    const dayKey = parsed.day_key || 'fullbody';
+    const programKey = (await db.d1.prepare('SELECT program_key FROM gym_user_program WHERE id=1').first())?.program_key || 'manual';
+    // Crea sesión y sets
+    const sess = await db.d1.prepare(
+      `INSERT INTO gym_session (program_key, day_key, started_at, ended_at, status, notes)
+       VALUES (?, ?, datetime(? || ' 18:00:00'), datetime(? || ' 18:45:00'), 'done', ?) RETURNING *`,
+    ).bind(programKey, dayKey, date, date, parsed.notes || 'manual log').first();
+    const sets = Array.isArray(parsed.sets) ? parsed.sets : [];
+    for (const s of sets) {
+      await db.d1.prepare(
+        `INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_target, reps_done, weight_kg, rir, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime(? || ' 18:00:00'))`,
+      ).bind(
+        sess.id, s.exercise_key || null, s.exercise_name || null,
+        s.set_index ?? 0, s.reps_target ?? null, s.reps_done ?? null,
+        s.weight_kg ?? null, s.rir ?? null, date,
+      ).run();
+    }
+    return json({ ok: true, session: sess, day_key: dayKey, date, sets_count: sets.length }, 200, cors(env));
+  }
+
+  // ============= AJUSTAR ENTRENO DE HOY (LLM) =============
+  if (p === '/api/gym/adjust-today' && method === 'POST') {
+    const { instruction, day_key, current_blocks } = await req.json();
+    if (!instruction) return json({ error: 'falta instruction' }, 400, cors(env));
+    const profile = await db.getProfile();
+    const prefs = profile.gym_preferences || '';
+    const sys = `Eres el entrenador personal de RJJ. Vas a MODIFICAR el entreno de HOY según una instrucción del usuario, manteniendo el objetivo (hipertrofia funcional, ganar masa) y respetando preferencias del gym.
+
+PREFERENCIAS Y EQUIPAMIENTO:
+${prefs || '(sin info)'}
+
+REGLAS:
+- Devuelve los bloques de hoy modificados manteniendo el formato del input. Tipos válidos: stretch, cardio, transition, exercise.
+- Para exercise incluye: name, key (mismo si lo conoces), sets, reps, weight_initial_kg (snap al inventario), rest_sec.
+- Para stretch/cardio/transition incluye: name, duration_sec, cue (opcional).
+- Si el usuario pide reducir tiempo: quita ejercicios secundarios o reduce series, NO compromete la calidad. Sesión MÁX 40 min.
+- Si pide cambiar grupos: ajusta day_key y propón los próximos 2 días para cubrir los grupos no entrenados.
+- Si pide entrenar grupos específicos: prioriza esos en hoy.
+
+Devuelve EXACTAMENTE este JSON (sin markdown):
+{
+  "day_key": "push|pull|back|legs|fullbody|upper-heavy",
+  "blocks": [ {bloque...}, ... ],
+  "rationale": "frase corta de por qué",
+  "next_days": [
+    {"date":"YYYY-MM-DD","type":"gym","day_key":"...","reason":"..."},
+    {"date":"YYYY-MM-DD","type":"gym|cycling|rest","day_key":"...","reason":"..."}
+  ]
+}`;
+    const today = new Date().toISOString().slice(0, 10);
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const dayAfter = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+    const usr = `HOY: ${today}
+Day_key actual: ${day_key}
+Bloques actuales:\n${JSON.stringify(current_blocks || [], null, 2)}
+
+Instrucción del usuario: "${instruction}"
+
+Devuelve SOLO el JSON. next_days debe incluir mañana (${tomorrow}) y pasado (${dayAfter}).`;
+    try {
+      const reply = await callCoach(profile, [
+        { role: 'system', content: sys },
+        { role: 'user', content: usr },
+      ], { jsonOnly: true, env });
+      const m = reply.match(/\{[\s\S]*\}/);
+      const out = JSON.parse(m ? m[0] : reply);
+      // Persiste next_days en pt_plan
+      for (const d of (out.next_days || [])) {
+        if (!d?.date) continue;
+        await db.d1.prepare(
+          `INSERT INTO pt_plan (date, type, day_key, reason, generated_at)
+           VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(date) DO UPDATE SET type=excluded.type, day_key=excluded.day_key, reason=excluded.reason, generated_at=datetime('now')`,
+        ).bind(d.date, d.type, d.day_key || null, d.reason || null).run();
+      }
+      // Devuelve también el plan actualizado para que la UI lo refresque
+      const { results: planRows } = await db.d1.prepare(
+        `SELECT date, type, day_key, reason FROM pt_plan WHERE date >= ? ORDER BY date ASC LIMIT 7`,
+      ).bind(today).all();
+      return json({ blocks: out.blocks || [], day_key: out.day_key, rationale: out.rationale, plan_update: planRows || [] }, 200, cors(env));
+    } catch (e) {
+      return json({ error: 'LLM falló: ' + e.message }, 502, cors(env));
+    }
+  }
+
+  // ============= ALTERNATIVAS DE EJERCICIO (LLM) =============
+  if (p === '/api/gym/alternatives' && method === 'POST') {
+    const { current, rejected = [], block_type = 'exercise' } = await req.json();
+    if (!current?.name) return json({ error: 'falta current.name' }, 400, cors(env));
+    const profile = await db.getProfile();
+    const prefs = profile.gym_preferences || '';
+    const sys = `Eres el entrenador personal de RJJ. Te pide UNA alternativa al ejercicio actual.
+Estilo del gym y restricciones del usuario:
+${prefs || '(sin info)'}
+
+REGLAS:
+- Alternativa debe trabajar el MISMO grupo muscular / patrón de movimiento.
+- Respeta las preferencias y el inventario de pesos del usuario.
+- Si block_type es cardio/transition, propón un cardio sustituto factible (remo, salto comba, burpees, mountain climbers, asalto-bici, etc.).
+- NO repitas ninguna de las ya rechazadas.
+- Devuelve SOLO un JSON: {"name":"...","sets":N,"reps":"...","weight_initial_kg":N|null,"rest_sec":N,"why":"frase corta"}
+- Para cardio/transition: {"name":"...","duration_sec":N,"cue":"opcional","why":"frase corta"}
+- Sin markdown ni explicación.`;
+    const usr = `Ejercicio actual: ${current.name} (sets:${current.sets || 1}, reps:${current.reps || ''}, peso:${current.weight_initial_kg || '—'})
+Tipo: ${block_type}
+Ya rechazadas (NO las propongas): ${rejected.length ? rejected.join(', ') : 'ninguna'}
+
+Dame UNA alternativa.`;
+    try {
+      const reply = await callCoach(profile, [
+        { role: 'system', content: sys },
+        { role: 'user', content: usr },
+      ], { jsonOnly: true, env });
+      const m = reply.match(/\{[\s\S]*\}/);
+      const alt = JSON.parse(m ? m[0] : reply);
+      return json({ alt }, 200, cors(env));
+    } catch (e) {
+      return json({ error: e.message }, 500, cors(env));
+    }
+  }
+
+  // ============= PERSONAL TRAINER ENGINE =============
+  if (p === '/api/pt/plan' && method === 'GET') {
+    const from = url.searchParams.get('from') || undefined;
+    const days = Math.min(parseInt(url.searchParams.get('days') || '7', 10), 14);
+    const plan = await getPlan(env, db, from, days);
+    return json({ plan }, 200, cors(env));
+  }
+  if (p === '/api/pt/refresh' && method === 'POST') {
+    try {
+      const plan = await generatePlan(env, db);
+      return json({ plan }, 200, cors(env));
+    } catch (e) {
+      return json({ error: e.message }, 502, cors(env));
+    }
+  }
+
+  // ============= CYCLING =============
+  const cyc = new CyclingDB(env.DB);
+
+  if (p === '/api/cycling/active' && method === 'GET') {
+    const s = await cyc.getActive();
+    return json({ active: s || null }, 200, cors(env));
+  }
+
+  if (p === '/api/cycling/start' && method === 'POST') {
+    const body = await req.json().catch(() => ({}));
+    const session = await cyc.startSession({
+      hr_zone_min: body.hr_zone_min,
+      hr_zone_max: body.hr_zone_max,
+      garmin_activity_id: body.garmin_activity_id,
+      notes: body.notes,
+    });
+    return json(session, 200, cors(env));
+  }
+
+  if (p === '/api/cycling/end' && method === 'POST') {
+    const { id, summary } = await req.json();
+    if (!id) return json({ error: 'falta id' }, 400, cors(env));
+    await cyc.endSession(id, summary || {});
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  if (p === '/api/cycling/trackpoint' && method === 'POST') {
+    const { session_id, point } = await req.json();
+    if (!session_id || !point) return json({ error: 'faltan session_id/point' }, 400, cors(env));
+    await cyc.insertTrackpoint(session_id, point);
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  // Bulk: enviar múltiples trackpoints (sync offline → online)
+  if (p === '/api/cycling/trackpoints/batch' && method === 'POST') {
+    const { session_id, points } = await req.json();
+    if (!session_id || !Array.isArray(points)) return json({ error: 'faltan session_id/points' }, 400, cors(env));
+    const n = await cyc.insertTrackpointsBatch(session_id, points);
+    return json({ ok: true, inserted: n }, 200, cors(env));
+  }
+
+  if (p === '/api/cycling/sessions' && method === 'GET') {
+    const limit = Math.min(parseInt(url.searchParams.get('limit') || '30', 10), 100);
+    return json({ sessions: await cyc.listSessions(limit) }, 200, cors(env));
+  }
+
+  if (p.startsWith('/api/cycling/session/') && method === 'GET' && !p.endsWith('/process') && !p.endsWith('/trackpoints')) {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const sess = await cyc.getSession(id);
+    return json(sess || { error: 'not found' }, sess ? 200 : 404, cors(env));
+  }
+  if (p.startsWith('/api/cycling/session/') && p.endsWith('/stats') && method === 'GET') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const stats = await cyc.computeSessionStats(id);
+    return json(stats || { error: 'sin datos' }, stats ? 200 : 404, cors(env));
+  }
+  if (p.startsWith('/api/cycling/session/') && p.endsWith('/splits') && method === 'GET') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const every = parseFloat(url.searchParams.get('every') || '1') || 1;
+    return json({ splits: await cyc.computeSessionSplits(id, every) }, 200, cors(env));
+  }
+  if (p.startsWith('/api/cycling/session/') && p.endsWith('/attempts') && method === 'GET') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    return json({ attempts: await cyc.listSessionAttempts(id) }, 200, cors(env));
+  }
+  if (p.startsWith('/api/cycling/session/') && method === 'PATCH') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const body = await req.json();
+    if (body.name !== undefined) await cyc.updateSessionName(id, body.name || null);
+    return json({ ok: true }, 200, cors(env));
+  }
+  if (p.startsWith('/api/cycling/session/') && method === 'DELETE') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    await env.DB.prepare('DELETE FROM cycling_trackpoint WHERE session_id = ?').bind(id).run();
+    await env.DB.prepare('DELETE FROM cycling_segment_attempt WHERE session_id = ?').bind(id).run();
+    await env.DB.prepare('DELETE FROM cycling_session WHERE id = ?').bind(id).run();
+    return json({ ok: true }, 200, cors(env));
+  }
+
+  // Segmentos
+  if (p === '/api/cycling/segments' && method === 'GET') {
+    return json({ segments: await cyc.listSegments() }, 200, cors(env));
+  }
+  if (p === '/api/cycling/segments' && method === 'POST') {
+    const body = await req.json();
+    const seg = await cyc.createSegment(body);
+    return json(seg, 200, cors(env));
+  }
+  if (p.startsWith('/api/cycling/segments/') && p.endsWith('/attempts') && method === 'GET') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    return json({ attempts: await cyc.listSegmentAttempts(id) }, 200, cors(env));
+  }
+  if (p.startsWith('/api/cycling/segments/') && method === 'PATCH') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const body = await req.json();
+    if (body.name !== undefined) await cyc.updateSegmentName(id, body.name || 'Segmento');
+    return json({ ok: true }, 200, cors(env));
+  }
+  if (p.startsWith('/api/cycling/segments/') && p.endsWith('/backfill') && method === 'POST') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const result = await cyc.backfillSegmentAttempts(id);
+    return json(result, 200, cors(env));
+  }
+  if (p.startsWith('/api/cycling/segments/') && method === 'DELETE') {
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    await cyc.deleteSegment(id);
+    return json({ ok: true }, 200, cors(env));
+  }
+  // Post-producción: procesa segmentos para una sesión y devuelve passes
+  if (p.startsWith('/api/cycling/session/') && p.endsWith('/process') && method === 'POST') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const result = await cyc.processSessionSegments(id);
+    return json(result, 200, cors(env));
+  }
+  // Trackpoints crudos de una sesión (para mapa del editor de segmentos)
+  if (p.startsWith('/api/cycling/session/') && p.endsWith('/trackpoints') && method === 'GET') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const { results } = await env.DB.prepare(
+      'SELECT lat, lng, ts, speed_kmh, heart_rate, altitude_m FROM cycling_trackpoint WHERE session_id = ? ORDER BY ts ASC',
+    ).bind(id).all();
+    return json({ trackpoints: results || [] }, 200, cors(env));
+  }
+
+  return json({ error: 'not found', path: p }, 404, cors(env));
+}
+
+export default {
+  async fetch(req, env, ctx) {
+    try { return await handle(req, env, ctx); }
+    catch (e) { console.error(e); return json({ error: e.message }, 500, cors(env)); }
+  },
+
+  async scheduled(event, env, ctx) {
+    if (!env.DB) return;
+    const db = new DB(env.DB);
+    try { await syncGarmin(env, db); } catch (e) { console.warn('garmin', e.message); }
+    try { await runCoachCheck(env, db); } catch (e) { console.warn('coach', e.message); }
+  },
+};

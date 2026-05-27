@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Arc">
+  <rect width="512" height="512" rx="112" fill="#0b0d10"/>
+  <defs>
+    <radialGradient id="ar-hl" cx="0.72" cy="0.28" r="0.85">
+      <stop offset="0%"  stop-color="#1c2129" stop-opacity="0.95"/>
+      <stop offset="60%" stop-color="#0b0d10" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#ar-hl)"/>
+
+  <!-- Trayectoria: arco de origen a destino -->
+  <path d="M 88 408 Q 200 80, 420 220"
+        stroke="#ff7a45" stroke-width="32" fill="none"
+        stroke-linecap="round"/>
+  <!-- Punto de partida (apagado) -->
+  <circle cx="88" cy="408" r="16" fill="#ff7a45" opacity="0.45"/>
+  <!-- Destino (off-color verde, lleno) -->
+  <circle cx="420" cy="220" r="30" fill="#4dd0a8"/>
+</svg>

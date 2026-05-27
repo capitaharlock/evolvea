@@ -1,0 +1,142 @@
+{
+  "key": "mass-functional",
+  "name": "Mass Functional · Atlético",
+  "summary": "Hipertrofia funcional. 5 días/semana, 40 min máx. Pesa + fuerza + salud articular. Pesos arrancan con base sugerida y progresan según rendimiento real.",
+  "image": "🏋️",
+  "level": "intermedio",
+  "duration": "indefinido (8 semanas para los primeros resultados visibles)",
+  "schedule": ["push", "legs", "back", "fullbody", "upper-heavy"],
+  "phases": [
+    {
+      "name": "Adaptación",
+      "days": 10,
+      "session_min": 40,
+      "intensity": "controlada · sin llegar al fallo",
+      "rpe_target": 7,
+      "note": "Articulaciones y tendones primero. NO ir al fallo. Sensación 7/10 RPE."
+    },
+    {
+      "name": "Progresión",
+      "days": null,
+      "session_min": 40,
+      "intensity": "última serie RPE 9 · cerca del fallo",
+      "rpe_target": 9,
+      "note": "Si completas todas las reps: +2 kg mancuernas / +5 kg máquinas la siguiente."
+    }
+  ],
+  "principles": [
+    "Comer 3000-3400 kcal mínimo",
+    "Proteína 140 g/día",
+    "Batido post: whey + plátano + avena + miel",
+    "Creatina 5 g/día · Omega-3 2 g · Magnesio noche",
+    "Descanso: pesados 90-120s · accesorios 45-60s",
+    "Limitante real: comer + dormir + constancia"
+  ],
+  "objectives": {
+    "short_kg": 75,
+    "long_kg": [78, 82],
+    "expected_8w_kg": [4, 6]
+  },
+  "days": {
+    "push": {
+      "name": "Push · pecho · hombro · tríceps",
+      "blocks": [
+        { "type": "stretch",    "name": "Movilidad hombro y pecho", "duration_sec": 120, "cue": "círculos brazos, t-spine" },
+        { "type": "cardio",     "name": "Calentamiento bici suave", "duration_sec": 240, "cue": "5/10 RPE" },
+        { "type": "transition", "name": "Hacia banco con mancuernas", "duration_sec": 90 },
+        { "type": "exercise", "key": "db-bench",         "name": "Press banca mancuernas",        "sets": 4, "reps": "10",  "weight_initial_kg": 18, "rest_sec": 90 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "incline-db",       "name": "Press inclinado mancuernas",    "sets": 3, "reps": "10",  "weight_initial_kg": 16, "rest_sec": 75 },
+        { "type": "transition", "duration_sec": 45 },
+        { "type": "exercise", "key": "machine-chest",    "name": "Press pectoral máquina",        "sets": 3, "reps": "12",  "weight_initial_kg": 50, "rest_sec": 60 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "db-shoulder-press","name": "Press hombro mancuernas sentado","sets": 4, "reps": "10",  "weight_initial_kg": 14, "rest_sec": 90 },
+        { "type": "transition", "duration_sec": 45 },
+        { "type": "exercise", "key": "rope-pushdown",    "name": "Tríceps polea cuerda",          "sets": 3, "reps": "12",  "weight_initial_kg": 30, "rest_sec": 60 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "cardio",     "name": "Assault bike suave",       "duration_sec": 480, "cue": "6/10 RPE constante" },
+        { "type": "stretch",    "name": "Estiramiento pecho/hombro/tríceps", "duration_sec": 180 }
+      ]
+    },
+    "legs": {
+      "name": "Legs · pierna completa",
+      "blocks": [
+        { "type": "stretch",    "name": "Movilidad cadera y tobillo", "duration_sec": 180 },
+        { "type": "cardio",     "name": "Calentamiento bici",         "duration_sec": 300, "cue": "subir gradual" },
+        { "type": "transition", "name": "Coger mancuerna goblet",     "duration_sec": 60 },
+        { "type": "exercise", "key": "goblet-squat",   "name": "Goblet Squat",                  "sets": 4, "reps": "12",      "weight_initial_kg": 20,  "rest_sec": 90 },
+        { "type": "transition", "duration_sec": 90, "name": "Hacia prensa" },
+        { "type": "exercise", "key": "leg-press",      "name": "Prensa inclinada",              "sets": 4, "reps": "12",      "weight_initial_kg": 120, "rest_sec": 90 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "rdl-db",         "name": "Peso muerto rumano mancuernas", "sets": 4, "reps": "10",      "weight_initial_kg": 20,  "weight_hint": "kg por mano", "rest_sec": 90 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "walking-lunges", "name": "Zancadas caminando",            "sets": 3, "reps": "20 pasos","weight_initial_kg": 12,  "weight_hint": "kg por mano", "rest_sec": 75 },
+        { "type": "transition", "duration_sec": 45 },
+        { "type": "exercise", "key": "leg-curl-seat",  "name": "Curl femoral sentado",          "sets": 3, "reps": "12",      "weight_initial_kg": 40,  "rest_sec": 60 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "plank",          "name": "Plancha frontal",               "sets": 3, "reps": "45s",     "rest_sec": 30 },
+        { "type": "stretch",    "name": "Estiramiento isquios/cuádriceps/cadera", "duration_sec": 240 }
+      ]
+    },
+    "back": {
+      "name": "Back · espalda · bíceps",
+      "blocks": [
+        { "type": "stretch",    "name": "Movilidad dorsal y escapular", "duration_sec": 120 },
+        { "type": "cardio",     "name": "Calentamiento remo",           "duration_sec": 300, "cue": "técnica suave" },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "lat-pulldown",   "name": "Jalón al pecho polea",      "sets": 4, "reps": "10", "weight_initial_kg": 55, "rest_sec": 90 },
+        { "type": "transition", "duration_sec": 45 },
+        { "type": "exercise", "key": "seated-row",     "name": "Remo sentado polea",         "sets": 4, "reps": "10", "weight_initial_kg": 50, "rest_sec": 75 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "chest-supported-row","name": "Remo apoyado en banco mancuernas","sets": 3, "reps": "12", "weight_initial_kg": 18, "weight_hint": "kg por mano", "rest_sec": 75 },
+        { "type": "transition", "duration_sec": 60, "name": "Hacia barra dominadas" },
+        { "type": "exercise", "key": "pullup-assisted","name": "Dominadas asistidas",         "sets": 3, "reps": "8",  "rest_sec": 90, "weight_hint": "asistencia mín. necesaria" },
+        { "type": "transition", "duration_sec": 45 },
+        { "type": "exercise", "key": "db-curl",        "name": "Curl bíceps mancuernas",     "sets": 3, "reps": "12", "weight_initial_kg": 12, "rest_sec": 60 },
+        { "type": "transition", "duration_sec": 90 },
+        { "type": "exercise", "key": "farmer-carry",   "name": "Farmer carry",                "sets": 3, "reps": "40 m","weight_initial_kg": 24, "weight_hint": "kg por mano", "rest_sec": 75 },
+        { "type": "stretch",    "name": "Estiramiento dorsal/bíceps/antebrazo", "duration_sec": 180 }
+      ]
+    },
+    "fullbody": {
+      "name": "Full Body · masa funcional",
+      "blocks": [
+        { "type": "stretch", "name": "Movilidad global",      "duration_sec": 150 },
+        { "type": "cardio",  "name": "Calentamiento air bike", "duration_sec": 240, "cue": "subiendo poco a poco" },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "thrusters",     "name": "Thrusters mancuernas",  "sets": 4, "reps": "10",   "weight_initial_kg": 14, "weight_hint": "kg por mano", "rest_sec": 75 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "kb-swing",      "name": "Kettlebell swing",      "sets": 4, "reps": "15",   "weight_initial_kg": 20, "rest_sec": 60 },
+        { "type": "transition", "duration_sec": 45 },
+        { "type": "exercise", "key": "pushups",       "name": "Flexiones",             "sets": 4, "reps": "15",   "rest_sec": 60 },
+        { "type": "transition", "duration_sec": 45 },
+        { "type": "exercise", "key": "ring-rows",     "name": "Ring rows / TRX rows",  "sets": 4, "reps": "12",   "rest_sec": 60 },
+        { "type": "transition", "duration_sec": 90, "name": "Hacia trineo" },
+        { "type": "exercise", "key": "sled-push",     "name": "Sled push",             "sets": 6, "reps": "20 m", "rest_sec": 60, "weight_hint": "moderado" },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "cardio",  "name": "Air bike finisher",     "duration_sec": 360, "cue": "intervalos suaves" },
+        { "type": "stretch", "name": "Enfriamiento + movilidad", "duration_sec": 180 }
+      ]
+    },
+    "upper-heavy": {
+      "name": "Upper Heavy · fuerza tren superior",
+      "blocks": [
+        { "type": "stretch",    "name": "Movilidad hombro/dorsal",   "duration_sec": 150 },
+        { "type": "cardio",     "name": "Calentamiento remo suave",  "duration_sec": 300 },
+        { "type": "transition", "duration_sec": 90 },
+        { "type": "exercise", "key": "db-bench-heavy",  "name": "Press banca mancuernas pesado", "sets": 5, "reps": "6", "weight_initial_kg": 22, "rest_sec": 120 },
+        { "type": "transition", "duration_sec": 75 },
+        { "type": "exercise", "key": "weighted-pulldown","name": "Jalón pesado",                  "sets": 5, "reps": "8", "weight_initial_kg": 60, "rest_sec": 105 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "shoulder-press",  "name": "Press hombro sentado",          "sets": 4, "reps": "8", "weight_initial_kg": 18, "weight_hint": "kg por mano", "rest_sec": 90 },
+        { "type": "transition", "duration_sec": 60 },
+        { "type": "exercise", "key": "cable-row",       "name": "Remo polea pesado",             "sets": 4, "reps": "8", "weight_initial_kg": 60, "rest_sec": 90 },
+        { "type": "transition", "duration_sec": 45 },
+        { "type": "exercise", "key": "db-shrugs",       "name": "Encogimientos mancuernas",      "sets": 4, "reps": "12","weight_initial_kg": 28, "weight_hint": "kg por mano", "rest_sec": 60 },
+        { "type": "transition", "duration_sec": 30 },
+        { "type": "exercise", "key": "hammer-curl",     "name": "Curl martillo",                  "sets": 3, "reps": "10","weight_initial_kg": 14, "rest_sec": 60 },
+        { "type": "stretch",    "name": "Enfriamiento", "duration_sec": 180 }
+      ]
+    }
+  }
+}
