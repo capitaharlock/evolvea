@@ -19,7 +19,24 @@ export class DB {
     return r || {};
   }
   async updateProfile(patch) {
-    const keys = Object.keys(patch);
+    // Whitelist explícita de columnas escribibles. Cualquier clave fuera de esta lista
+    // se descarta silenciosamente — bloquea SQL injection vía claves del JSON.
+    const ALLOWED = new Set([
+      'display_name', 'weight_kg', 'height_cm', 'body_fat_pct', 'age',
+      'target_calories', 'target_protein_g', 'target_carbs_g', 'target_fat_g',
+      'surplus_pct', 'protein_per_kg', 'goal',
+      'llm_provider', 'llm_model', 'llm_api_key',
+      'nutrition_provider', 'nutrition_model', 'nutrition_api_key',
+      'vision_provider', 'vision_model',
+      'checkin_start_hour', 'checkin_end_hour', 'checkin_interval_min',
+      'notifications_enabled', 'timezone',
+      'push_subscription',
+      'gym_equipment', 'gym_preferences',
+      'garmin_email_enc', 'garmin_password_enc',
+      'garmin_last_sync_at', 'garmin_last_error',
+      'current_version_id',
+    ]);
+    const keys = Object.keys(patch).filter((k) => ALLOWED.has(k));
     if (!keys.length) return;
     const set = keys.map((k) => `${k} = ?`).join(', ');
     const vals = keys.map((k) => patch[k]);

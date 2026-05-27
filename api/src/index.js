@@ -14,11 +14,46 @@ const json = (data, status = 200, headers = {}) =>
     headers: { 'Content-Type': 'application/json', ...headers },
   });
 
-const cors = (env) => ({
-  'Access-Control-Allow-Origin': env.ALLOW_ORIGIN || '*',
-  'Access-Control-Allow-Methods': 'GET,POST,DELETE,PATCH,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-});
+// Allowlist explícita de orígenes que pueden hablar con la API desde el navegador.
+// Bearer auth ya protege los endpoints, pero restringir CORS es defense in depth:
+// evita que un atacante engañe al navegador de la víctima para que ejecute peticiones
+// desde un dominio que no controlamos.
+const ALLOWED_ORIGINS = [
+  'https://evolvea.pages.dev',
+  // El alias viejo sigue resolviendo hasta que limpiemos Pages
+  'https://rjj-trainer.pages.dev',
+];
+const ALLOWED_ORIGIN_REGEXES = [
+  // Preview deploys: <hash>.evolvea.pages.dev
+  /^https:\/\/[a-z0-9-]+\.evolvea\.pages\.dev$/,
+  // Dev local
+  /^http:\/\/localhost(:\d+)?$/,
+  /^http:\/\/127\.0\.0\.1(:\d+)?$/,
+];
+
+function pickAllowedOrigin(req, env) {
+  // Si el usuario fuerza un origen específico via env, respetar (escape hatch).
+  if (env.ALLOW_ORIGIN && env.ALLOW_ORIGIN !== '*') return env.ALLOW_ORIGIN;
+  const origin = req.headers.get('Origin') || '';
+  if (!origin) return ''; // requests no-browser (curl, app móvil) no necesitan CORS
+  if (ALLOWED_ORIGINS.includes(origin)) return origin;
+  if (ALLOWED_ORIGIN_REGEXES.some((re) => re.test(origin))) return origin;
+  // En vez de devolver "*" eco-amos el origen sólo si está permitido. Si no, vacío
+  // → el navegador bloqueará la respuesta. La API en sí no devuelve datos sensibles
+  // sin token, así que esto es defense in depth.
+  return '';
+}
+
+const cors = (env, req) => {
+  const allowed = req ? pickAllowedOrigin(req, env) : (env.ALLOW_ORIGIN || '');
+  const h = {
+    'Access-Control-Allow-Methods': 'GET,POST,DELETE,PATCH,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+    'Vary': 'Origin',
+  };
+  if (allowed) h['Access-Control-Allow-Origin'] = allowed;
+  return h;
+};
 
 // Parsea ID de URL devolviendo null si no es entero válido (evita 500 por NaN).
 function parsePathId(s) {
@@ -46,6 +81,53 @@ function slugifyExercise(name) {
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 60) || 'ejercicio';
+}
+
+// ── Rate limiting in-memory por isolate ──────────────────────────────────
+// Cloudflare Workers no comparten estado entre isolates, así que esto es una
+// protección base (no perfecta): un atacante que pegue desde muchas regiones
+// puede saltarse el límite. Para protección dura, activar Rate Limiting Rules
+// en el dashboard de Cloudflare a nivel de zona/worker.
+const RL_WINDOW_MS = 60_000;
+const RL_LIMITS = {
+  unauth: 10,     // sin Authorization válido — peticiones por IP por minuto
+  llm: 30,        // endpoints que cuestan dinero (LLM, vision)
+  default: 200,   // resto
+};
+const _rlStore = new Map();
+
+function rateLimitKey(req, scope) {
+  const ip = req.headers.get('CF-Connecting-IP')
+          || req.headers.get('X-Forwarded-For')?.split(',')[0]?.trim()
+          || 'unknown';
+  return `${scope}:${ip}`;
+}
+function checkRateLimit(req, scope) {
+  const limit = RL_LIMITS[scope] ?? RL_LIMITS.default;
+  const key = rateLimitKey(req, scope);
+  const now = Date.now();
+  let entry = _rlStore.get(key);
+  if (!entry || now - entry.windowStart > RL_WINDOW_MS) {
+    entry = { count: 0, windowStart: now };
+    _rlStore.set(key, entry);
+  }
+  entry.count += 1;
+  if (_rlStore.size > 2000) {
+    const oldest = [..._rlStore.entries()].sort((a, b) => a[1].windowStart - b[1].windowStart)[0];
+    if (oldest) _rlStore.delete(oldest[0]);
+  }
+  return { ok: entry.count <= limit, retryAfter: Math.ceil((RL_WINDOW_MS - (now - entry.windowStart)) / 1000) };
+}
+function isLlmEndpoint(p) {
+  return p.startsWith('/api/nutrition/coach-suggest')
+      || p.startsWith('/api/coach/')
+      || p.startsWith('/api/meals/photo')
+      || (p.startsWith('/api/gym/session/') && p.endsWith('/edit'))
+      || p === '/api/gym/alternatives'
+      || p === '/api/gym/adjust-today'
+      || p === '/api/gym/manual-log'
+      || p.startsWith('/api/pt/')
+      || p === '/api/nutrition/evaluate';
 }
 
 function authed(req, env) {
@@ -148,12 +230,28 @@ async function handle(req, env, ctx) {
   const p = url.pathname;
   const method = req.method;
 
-  if (method === 'OPTIONS') return new Response(null, { headers: cors(env) });
-  if (p === '/api/health') return json({ ok: true }, 200, cors(env));
+  if (method === 'OPTIONS') return new Response(null, { headers: cors(env, req) });
+  if (p === '/api/health') return json({ ok: true }, 200, cors(env, req));
 
-  if (!authed(req, env)) return json({ error: 'unauthorized' }, 401, cors(env));
+  // Rate limit pre-auth: protege contra bruteforce del bearer y floods al worker.
+  if (!authed(req, env)) {
+    const rl = checkRateLimit(req, 'unauth');
+    if (!rl.ok) {
+      return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
+    }
+    return json({ error: 'unauthorized' }, 401, cors(env, req));
+  }
 
-  if (!env.DB) return json({ error: 'D1 binding "DB" no configurado' }, 500, cors(env));
+  // Rate limit post-auth: cap endpoints LLM (caros) separadamente del resto.
+  {
+    const scope = isLlmEndpoint(p) ? 'llm' : 'default';
+    const rl = checkRateLimit(req, scope);
+    if (!rl.ok) {
+      return json({ error: 'too many requests', scope }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
+    }
+  }
+
+  if (!env.DB) return json({ error: 'D1 binding "DB" no configurado' }, 500, cors(env, req));
   const db = new DB(env.DB);
 
   // --- Profile ---
@@ -162,7 +260,7 @@ async function handle(req, env, ctx) {
     // No exponer claves al cliente
     delete prof.llm_api_key; delete prof.nutrition_api_key;
     delete prof.garmin_email_enc; delete prof.garmin_password_enc;
-    return json(prof, 200, cors(env));
+    return json(prof, 200, cors(env, req));
   }
   if (p === '/api/profile' && method === 'POST') {
     const patch = await req.json();
@@ -170,7 +268,7 @@ async function handle(req, env, ctx) {
     // Si vienen claves nuevas, se actualizan; si vienen vacías, no.
     for (const k of Object.keys(patch)) if (patch[k] === '' || patch[k] === undefined) delete patch[k];
     await db.updateProfile(patch);
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   // --- Garmin ---
@@ -179,32 +277,32 @@ async function handle(req, env, ctx) {
     const e = await encrypt(env, email);
     const pw = await encrypt(env, password);
     await db.updateProfile({ garmin_email_enc: e, garmin_password_enc: pw, garmin_last_error: null });
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
   if (p === '/api/garmin/sync' && method === 'POST') {
     try {
       const r = await syncGarmin(env, db);
-      return json({ ok: true, ...r }, 200, cors(env));
+      return json({ ok: true, ...r }, 200, cors(env, req));
     } catch (e) {
       await db.updateProfile({ garmin_last_error: e.message });
-      return json({ error: e.message }, 500, cors(env));
+      return json({ error: e.message }, 500, cors(env, req));
     }
   }
 
   // --- Meals ---
   if (p === '/api/meals' && method === 'GET') {
     const since = url.searchParams.get('since') || startOfDay();
-    return json(await db.mealsSince(since), 200, cors(env));
+    return json(await db.mealsSince(since), 200, cors(env, req));
   }
   if (p === '/api/meals/parse' && method === 'POST') {
     const profile = await db.getProfile();
     const { text } = await req.json();
-    if (!text) return json({ error: 'falta text' }, 400, cors(env));
+    if (!text) return json({ error: 'falta text' }, 400, cors(env, req));
     try {
       const parsed = await parseNutrition(profile, text, env);
-      return json(parsed, 200, cors(env));
+      return json(parsed, 200, cors(env, req));
     } catch (e) {
-      return json({ error: e.message }, 502, cors(env));
+      return json({ error: e.message }, 502, cors(env, req));
     }
   }
 
@@ -212,12 +310,12 @@ async function handle(req, env, ctx) {
   if (p === '/api/meals/analyze-photo' && method === 'POST') {
     const profile = await db.getProfile();
     const { image, text } = await req.json();
-    if (!image) return json({ error: 'falta image' }, 400, cors(env));
+    if (!image) return json({ error: 'falta image' }, 400, cors(env, req));
     try {
       const out = await parseNutritionFromImage(profile, image, env, text || null);
-      return json(out, 200, cors(env));
+      return json(out, 200, cors(env, req));
     } catch (e) {
-      return json({ error: e.message }, 502, cors(env));
+      return json({ error: e.message }, 502, cors(env, req));
     }
   }
 
@@ -225,14 +323,14 @@ async function handle(req, env, ctx) {
   if (p === '/api/meals/analyze' && method === 'POST') {
     const profile = await db.getProfile();
     const { image, text } = await req.json();
-    if (!image && !text) return json({ error: 'falta foto o texto' }, 400, cors(env));
+    if (!image && !text) return json({ error: 'falta foto o texto' }, 400, cors(env, req));
     try {
       const out = image
         ? await parseNutritionFromImage(profile, image, env, text || null)
         : await parseNutrition(profile, text, env);
-      return json(out, 200, cors(env));
+      return json(out, 200, cors(env, req));
     } catch (e) {
-      return json({ error: e.message }, 502, cors(env));
+      return json({ error: e.message }, 502, cors(env, req));
     }
   }
 
@@ -243,7 +341,7 @@ async function handle(req, env, ctx) {
   // conserva siempre para reintentos posteriores.
   if (p === '/api/meals/capture' && method === 'POST') {
     const { image, text } = await req.json();
-    if (!image && !text) return json({ error: 'falta foto o texto' }, 400, cors(env));
+    if (!image && !text) return json({ error: 'falta foto o texto' }, 400, cors(env, req));
     const row = await db.d1.prepare(
       `INSERT INTO meals (eaten_at, source, description, calories, protein_g, carbs_g, fat_g, status, source_text, source_image)
        VALUES (datetime('now'), ?, ?, 0, 0, 0, 0, 'pending', ?, ?) RETURNING *`,
@@ -260,41 +358,41 @@ async function handle(req, env, ctx) {
       // Fallback sin ctx (no debería pasar): procesa sincronamente
       await processMealLLM(env, row.id, { image, text });
     }
-    return json(row, 200, cors(env));
+    return json(row, 200, cors(env, req));
   }
 
   // Reintenta el análisis LLM sobre la fuente guardada
   if (p.startsWith('/api/meals/') && p.endsWith('/retry') && method === 'POST') {
-    const id = parsePathId(p.split('/')[3]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/')[3]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const meal = await db.d1.prepare('SELECT source_text, source_image FROM meals WHERE id = ?').bind(id).first();
-    if (!meal) return json({ error: 'no existe' }, 404, cors(env));
-    if (!meal.source_text && !meal.source_image) return json({ error: 'sin datos fuente' }, 400, cors(env));
+    if (!meal) return json({ error: 'no existe' }, 404, cors(env, req));
+    if (!meal.source_text && !meal.source_image) return json({ error: 'sin datos fuente' }, 400, cors(env, req));
     await db.d1.prepare("UPDATE meals SET status = 'pending', description = '⏳ Procesando…', error_msg = NULL WHERE id = ?").bind(id).run();
     if (ctx?.waitUntil) ctx.waitUntil(processMealLLM(env, id, { image: meal.source_image, text: meal.source_text }));
     else await processMealLLM(env, id, { image: meal.source_image, text: meal.source_text });
-    return json({ ok: true, id }, 200, cors(env));
+    return json({ ok: true, id }, 200, cors(env, req));
   }
 
   // Edición manual (corrección por el usuario)
   if (p.startsWith('/api/meals/') && method === 'PATCH') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const b = await req.json();
     const fields = []; const vals = [];
     for (const k of ['description', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'grams']) {
       if (b[k] !== undefined) { fields.push(`${k} = ?`); vals.push(b[k]); }
     }
-    if (!fields.length) return json({ ok: true }, 200, cors(env));
+    if (!fields.length) return json({ ok: true }, 200, cors(env, req));
     fields.push("status = 'done'"); fields.push("error_msg = NULL");
     vals.push(id);
     await db.d1.prepare(`UPDATE meals SET ${fields.join(', ')} WHERE id = ?`).bind(...vals).run();
     const row = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(id).first();
-    return json(row, 200, cors(env));
+    return json(row, 200, cors(env, req));
   }
 
   // Coach nutricional: recibe foto(s) de carta + texto contexto. No persiste.
   if (p === '/api/nutrition/coach-suggest' && method === 'POST') {
     const body = await safeBody(req);
-    if (!body || !body.images?.length) return json({ error: 'falta imagen' }, 400, cors(env));
+    if (!body || !body.images?.length) return json({ error: 'falta imagen' }, 400, cors(env, req));
     try {
       const profile = await db.getProfile();
       const start = startOfDay();
@@ -350,9 +448,9 @@ async function handle(req, env, ctx) {
         contextText: body.context_text || '',
         dayCtx,
       }, env);
-      return json({ recommendation }, 200, cors(env));
+      return json({ recommendation }, 200, cors(env, req));
     } catch (e) {
-      return json({ error: e.message }, 502, cors(env));
+      return json({ error: e.message }, 502, cors(env, req));
     }
   }
 
@@ -360,7 +458,7 @@ async function handle(req, env, ctx) {
   if (p === '/api/meals/photo' && method === 'POST') {
     const profile = await db.getProfile();
     const { image } = await req.json(); // dataURL "data:image/jpeg;base64,..."
-    if (!image) return json({ error: 'falta image' }, 400, cors(env));
+    if (!image) return json({ error: 'falta image' }, 400, cors(env, req));
     // Inserta placeholder pendiente para que el frontend pueda mostrar spinner
     const pending = await db.insertMeal({
       source: 'photo', description: '⏳ Analizando…', calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0,
@@ -385,39 +483,39 @@ async function handle(req, env, ctx) {
         pending.id,
       ).run();
       const updated = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(pending.id).first();
-      return json(updated, 200, cors(env));
+      return json(updated, 200, cors(env, req));
     } catch (e) {
       await db.d1.prepare(
         `UPDATE meals SET description = ?, raw = ? WHERE id = ?`,
       ).bind('❌ Error: ' + e.message, JSON.stringify({ error: e.message }), pending.id).run();
-      return json({ error: e.message, id: pending.id }, 502, cors(env));
+      return json({ error: e.message, id: pending.id }, 502, cors(env, req));
     }
   }
   if (p === '/api/meals' && method === 'POST') {
     const m = await req.json();
     const out = await db.insertMeal(m);
-    return json(out, 200, cors(env));
+    return json(out, 200, cors(env, req));
   }
   if (p.startsWith('/api/meals/') && method === 'DELETE') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     await db.deleteMeal(id);
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   // --- Workouts ---
   if (p === '/api/workouts' && method === 'GET') {
     const since = url.searchParams.get('since') || startOfDay();
-    return json(await db.workoutsSince(since), 200, cors(env));
+    return json(await db.workoutsSince(since), 200, cors(env, req));
   }
   if (p === '/api/workouts' && method === 'POST') {
     const w = await req.json();
     if (!w.started_at) w.started_at = new Date().toISOString();
-    return json(await db.insertWorkout(w), 200, cors(env));
+    return json(await db.insertWorkout(w), 200, cors(env, req));
   }
 
   // --- Body ---
   if (p === '/api/body' && method === 'GET') {
-    return json(await db.bodyHistory(60), 200, cors(env));
+    return json(await db.bodyHistory(60), 200, cors(env, req));
   }
   if (p === '/api/body' && method === 'POST') {
     const b = await req.json();
@@ -427,7 +525,7 @@ async function handle(req, env, ctx) {
     if (b.weight_kg) patch.weight_kg = b.weight_kg;
     if (b.body_fat_pct) patch.body_fat_pct = b.body_fat_pct;
     if (Object.keys(patch).length) await db.updateProfile(patch);
-    return json(row, 200, cors(env));
+    return json(row, 200, cors(env, req));
   }
 
   // --- Stats: días con kcal, proteína, peso, semáforo ---
@@ -490,7 +588,7 @@ async function handle(req, env, ctx) {
         rating,
       });
     }
-    return json({ days, target_kcal: targetKcal, target_protein_g: targetProt }, 200, cors(env));
+    return json({ days, target_kcal: targetKcal, target_protein_g: targetProt }, 200, cors(env, req));
   }
 
   // --- Daily summary upsert manual (kcal quemadas mientras Garmin no funciona) ---
@@ -502,13 +600,13 @@ async function handle(req, env, ctx) {
       if (body[k] != null) patch[k] = body[k];
     }
     await db.upsertDaily(date, patch);
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   // --- Today summary ---
   if (p === '/api/today' && method === 'GET') {
     const ctx = await todayContext(db);
-    return json(ctx, 200, cors(env));
+    return json(ctx, 200, cors(env, req));
   }
 
   // --- Coach ---
@@ -526,25 +624,25 @@ async function handle(req, env, ctx) {
     const reply = await callCoach(profile, messages, { env });
     await db.addCoachMessage('user', message, 'user_chat');
     await db.addCoachMessage('coach', reply, 'user_chat');
-    return json({ reply }, 200, cors(env));
+    return json({ reply }, 200, cors(env, req));
   }
   if (p === '/api/coach/check' && method === 'POST') {
     const r = await runCoachCheck(env, db).catch((e) => ({ error: e.message }));
-    return json(r || { ok: true, notify: false }, 200, cors(env));
+    return json(r || { ok: true, notify: false }, 200, cors(env, req));
   }
 
   // --- Push ---
   if (p === '/api/push/subscribe' && method === 'POST') {
     const sub = await req.json();
     await db.updateProfile({ push_subscription: JSON.stringify(sub) });
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
   if (p === '/api/push/test' && method === 'POST') {
     const profile = await db.getProfile();
-    if (!profile.push_subscription) return json({ error: 'sin subscription' }, 400, cors(env));
+    if (!profile.push_subscription) return json({ error: 'sin subscription' }, 400, cors(env, req));
     const sub = JSON.parse(profile.push_subscription);
     await sendWebPush(env, sub, { title: 'Coach', body: 'Test funcionando ✔', url: '/' });
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   // ============= GYM COACH =============
@@ -564,22 +662,22 @@ async function handle(req, env, ctx) {
           phases_count: 2,
         },
       ],
-    }, 200, cors(env));
+    }, 200, cors(env, req));
   }
 
   if (p === '/api/gym/active' && method === 'GET') {
     const r = await db.d1.prepare('SELECT * FROM gym_user_program WHERE id = 1').first();
-    if (!r) return json({ active: null }, 200, cors(env));
+    if (!r) return json({ active: null }, 200, cors(env, req));
     // Adjunta resumen de sesiones realizadas
     const { results: sessions } = await db.d1.prepare(
       'SELECT id, day_key, day_index, started_at, ended_at, status FROM gym_session ORDER BY id DESC LIMIT 30'
     ).all();
-    return json({ active: r, sessions }, 200, cors(env));
+    return json({ active: r, sessions }, 200, cors(env, req));
   }
 
   if (p === '/api/gym/select' && method === 'POST') {
     const body = await req.json();
-    if (!body.program_key) return json({ error: 'falta program_key' }, 400, cors(env));
+    if (!body.program_key) return json({ error: 'falta program_key' }, 400, cors(env, req));
     // ¿Programa actual ya es el mismo? → preservar progreso
     const current = await db.d1.prepare('SELECT program_key, current_day_index FROM gym_user_program WHERE id = 1').first();
     const sameProgram = current && current.program_key === body.program_key;
@@ -624,7 +722,7 @@ async function handle(req, env, ctx) {
         versionId,
       ).run();
     }
-    return json({ ok: true, version_id: versionId, preserved: sameProgram }, 200, cors(env));
+    return json({ ok: true, version_id: versionId, preserved: sameProgram }, 200, cors(env, req));
   }
 
   // Últimos pesos por exercise_key — para precargar el peso real anterior en cada serie
@@ -639,13 +737,13 @@ async function handle(req, env, ctx) {
     ).all();
     const map = {};
     for (const r of (results || [])) map[r.exercise_key] = { weight_kg: r.weight_kg, at: r.completed_at };
-    return json(map, 200, cors(env));
+    return json(map, 200, cors(env, req));
   }
 
   // Histórico de un ejercicio (para comparar entre versiones)
   if (p === '/api/gym/exercise-history' && method === 'GET') {
     const key = url.searchParams.get('key');
-    if (!key) return json({ error: 'falta key' }, 400, cors(env));
+    if (!key) return json({ error: 'falta key' }, 400, cors(env, req));
     const { results } = await db.d1.prepare(
       `SELECT s.id AS set_id, s.session_id, s.set_index, s.reps_target, s.reps_done,
               s.weight_kg, s.completed_at, ses.day_key
@@ -653,7 +751,7 @@ async function handle(req, env, ctx) {
          JOIN gym_session ses ON ses.id = s.session_id
          WHERE s.exercise_key = ? ORDER BY s.completed_at DESC LIMIT 60`
     ).bind(key).all();
-    return json({ results }, 200, cors(env));
+    return json({ results }, 200, cors(env, req));
   }
 
   // Calendario: array de {date, status} para el mes pedido
@@ -672,17 +770,17 @@ async function handle(req, env, ctx) {
        WHERE date(s.started_at) >= ? AND date(s.started_at) < ?
        ORDER BY s.started_at`
     ).bind(start, end).all();
-    return json({ month, sessions: results || [] }, 200, cors(env));
+    return json({ month, sessions: results || [] }, 200, cors(env, req));
   }
 
   if (p === '/api/gym/session/start' && method === 'POST') {
     const { program_key, day_key, day_index } = await req.json();
-    if (!program_key || !day_key) return json({ error: 'faltan program_key/day_key' }, 400, cors(env));
+    if (!program_key || !day_key) return json({ error: 'faltan program_key/day_key' }, 400, cors(env, req));
     // Reusa cualquier sesión activa de HOY para no duplicar (resume idempotente)
     const existing = await db.d1.prepare(
       "SELECT * FROM gym_session WHERE status = 'active' AND date(started_at) = date('now') ORDER BY id DESC LIMIT 1",
     ).first();
-    if (existing) return json({ ...existing, resumed: true }, 200, cors(env));
+    if (existing) return json({ ...existing, resumed: true }, 200, cors(env, req));
     const profile = await db.getProfile();
     const versionId = profile.current_version_id || null;
     const row = await db.d1.prepare(
@@ -708,12 +806,12 @@ async function handle(req, env, ctx) {
         console.warn('garmin activity create skipped:', e.message);
       }
     }
-    return json({ ...row, garmin_activity_id: garminActivityId }, 200, cors(env));
+    return json({ ...row, garmin_activity_id: garminActivityId }, 200, cors(env, req));
   }
 
   if (p === '/api/gym/session/end' && method === 'POST') {
     const { id, notes, partial } = await req.json();
-    if (!id) return json({ error: 'falta id' }, 400, cors(env));
+    if (!id) return json({ error: 'falta id' }, 400, cors(env, req));
     const sess = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
     const status = partial ? 'partial' : 'done';
     await db.d1.prepare(
@@ -740,12 +838,12 @@ async function handle(req, env, ctx) {
         console.warn('garmin activity update skipped:', e.message);
       }
     }
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   if (p === '/api/gym/set' && method === 'POST') {
     const s = await req.json();
-    if (!s.session_id) return json({ error: 'falta session_id' }, 400, cors(env));
+    if (!s.session_id) return json({ error: 'falta session_id' }, 400, cors(env, req));
     const row = await db.d1.prepare(
       `INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_target, reps_done, weight_kg, rir, completed_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now')) RETURNING *`,
@@ -754,30 +852,30 @@ async function handle(req, env, ctx) {
       s.set_index || 0, s.reps_target || null, s.reps_done || null,
       s.weight_kg || null, s.rir || null,
     ).first();
-    return json(row, 200, cors(env));
+    return json(row, 200, cors(env, req));
   }
 
   if (p.startsWith('/api/gym/set/') && method === 'DELETE') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
-    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
+    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env, req));
     await db.d1.prepare('DELETE FROM gym_set WHERE id = ?').bind(id).run();
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   if (p.startsWith('/api/gym/session/') && method === 'DELETE') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
-    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
+    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env, req));
     await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ?').bind(id).run();
     await db.d1.prepare('DELETE FROM gym_event WHERE session_id = ?').bind(id).run();
     await db.d1.prepare('DELETE FROM gym_session WHERE id = ?').bind(id).run();
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   if (p.startsWith('/api/gym/session/') && method === 'GET') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
-    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
+    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env, req));
     const session = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
-    if (!session) return json({ error: 'no encontrada' }, 404, cors(env));
+    if (!session) return json({ error: 'no encontrada' }, 404, cors(env, req));
     const { results: sets } = await db.d1.prepare(
       'SELECT * FROM gym_set WHERE session_id = ? ORDER BY completed_at, set_index',
     ).bind(id).all();
@@ -793,19 +891,19 @@ async function handle(req, env, ctx) {
       session: { ...session, duration_sec: durationSec, calories, total_volume_kg: Math.round(totalVolume) },
       sets: sets || [],
       events: events || [],
-    }, 200, cors(env));
+    }, 200, cors(env, req));
   }
 
   // Editor de sesión vía LLM: recibe instrucción en lenguaje natural y aplica operaciones.
   if (/^\/api\/gym\/session\/\d+\/edit$/.test(p) && method === 'POST') {
     const id = parsePathId(p.split('/')[4]);
-    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env));
+    if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env, req));
     const body = await safeBody(req);
     const instruction = (body?.instruction || '').trim();
-    if (!instruction) return json({ error: 'falta instrucción' }, 400, cors(env));
+    if (!instruction) return json({ error: 'falta instrucción' }, 400, cors(env, req));
 
     const session = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
-    if (!session) return json({ error: 'no encontrada' }, 404, cors(env));
+    if (!session) return json({ error: 'no encontrada' }, 404, cors(env, req));
     const { results: sets } = await db.d1.prepare(
       'SELECT * FROM gym_set WHERE session_id = ? ORDER BY completed_at, set_index, id',
     ).bind(id).all();
@@ -857,9 +955,9 @@ async function handle(req, env, ctx) {
     try {
       result = await editGymSessionWithLLM(profile, snapshot, instruction, env);
     } catch (e) {
-      return json({ error: e.message }, 502, cors(env));
+      return json({ error: e.message }, 502, cors(env, req));
     }
-    if (result.error) return json({ error: result.error }, 200, cors(env));
+    if (result.error) return json({ error: result.error }, 200, cors(env, req));
 
     // Aplicar operaciones de forma defensiva. Si una operación falla validación, abortamos sin tocar nada.
     const ops = result.operations || [];
@@ -912,7 +1010,7 @@ async function handle(req, env, ctx) {
     }
 
     if (validOps.length === 0) {
-      return json({ error: 'No he podido convertir tu instrucción en cambios aplicables. Sé más concreto (ej: "sustituye E1 por press banca 3x10 a 50kg").' }, 200, cors(env));
+      return json({ error: 'No he podido convertir tu instrucción en cambios aplicables. Sé más concreto (ej: "sustituye E1 por press banca 3x10 a 50kg").' }, 200, cors(env, req));
     }
 
     // Aplicar
@@ -955,27 +1053,27 @@ async function handle(req, env, ctx) {
       }
     }
 
-    return json({ ok: true, applied, total: validOps.length, summary: result.summary }, 200, cors(env));
+    return json({ ok: true, applied, total: validOps.length, summary: result.summary }, 200, cors(env, req));
   }
 
   if (p === '/api/gym/sessions' && method === 'DELETE') {
     const date = url.searchParams.get('date');
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'date YYYY-MM-DD requerido' }, 400, cors(env));
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'date YYYY-MM-DD requerido' }, 400, cors(env, req));
     const { results: ids } = await db.d1.prepare(
       "SELECT id FROM gym_session WHERE date(started_at) = ?",
     ).bind(date).all();
     const idList = (ids || []).map((r) => r.id);
-    if (idList.length === 0) return json({ ok: true, deleted: 0 }, 200, cors(env));
+    if (idList.length === 0) return json({ ok: true, deleted: 0 }, 200, cors(env, req));
     const placeholders = idList.map(() => '?').join(',');
     await db.d1.prepare(`DELETE FROM gym_set WHERE session_id IN (${placeholders})`).bind(...idList).run();
     await db.d1.prepare(`DELETE FROM gym_event WHERE session_id IN (${placeholders})`).bind(...idList).run();
     await db.d1.prepare(`DELETE FROM gym_session WHERE id IN (${placeholders})`).bind(...idList).run();
-    return json({ ok: true, deleted: idList.length }, 200, cors(env));
+    return json({ ok: true, deleted: idList.length }, 200, cors(env, req));
   }
 
   if (p === '/api/gym/event' && method === 'POST') {
     const e = await req.json();
-    if (!e.session_id) return json({ error: 'falta session_id' }, 400, cors(env));
+    if (!e.session_id) return json({ error: 'falta session_id' }, 400, cors(env, req));
     await db.d1.prepare(
       `INSERT INTO gym_event (session_id, block_index, block_type, planned_sec, actual_sec, started_at, ended_at, payload)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -985,7 +1083,7 @@ async function handle(req, env, ctx) {
       e.started_at || null, e.ended_at || null,
       e.payload ? JSON.stringify(e.payload) : null,
     ).run();
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   // ============= EVALUACIÓN NUTRICIONAL (LLM, bajo demanda) =============
@@ -1001,7 +1099,7 @@ async function handle(req, env, ctx) {
       issues: tryJson(r.issues) || [],
       recommendations: tryJson(r.recommendations) || [],
     }));
-    return json({ evaluations: list }, 200, cors(env));
+    return json({ evaluations: list }, 200, cors(env, req));
   }
 
   if (p === '/api/nutrition/evaluate' && method === 'POST') {
@@ -1094,7 +1192,7 @@ priority: 1=clave (la primera que harías), 2=importante, 3=nice-to-have. Máxim
       parsed = JSON.parse(m ? m[0] : reply);
       parsed._raw = reply;
     } catch (e) {
-      return json({ error: 'LLM falló: ' + e.message }, 502, cors(env));
+      return json({ error: 'LLM falló: ' + e.message }, 502, cors(env, req));
     }
 
     const row = await db.d1.prepare(
@@ -1114,13 +1212,13 @@ priority: 1=clave (la primera que harías), 2=importante, 3=nice-to-have. Máxim
       strengths: parsed.strengths || [],
       issues: parsed.issues || [],
       recommendations: parsed.recommendations || [],
-    }, 200, cors(env));
+    }, 200, cors(env, req));
   }
 
   // ============= REGISTRAR ENTRENO MANUAL (LLM parse) =============
   if (p === '/api/gym/manual-log' && method === 'POST') {
     const { text } = await req.json();
-    if (!text || !text.trim()) return json({ error: 'falta text' }, 400, cors(env));
+    if (!text || !text.trim()) return json({ error: 'falta text' }, 400, cors(env, req));
     const profile = await db.getProfile();
     const today = new Date().toISOString().slice(0, 10);
     const sys = `Parseas un entreno descrito por el usuario en lenguaje natural (puede venir de dictado por voz, así que sé tolerante con errores).
@@ -1153,7 +1251,7 @@ REGLAS:
       const m = reply.match(/\{[\s\S]*\}/);
       parsed = JSON.parse(m ? m[0] : reply);
     } catch (e) {
-      return json({ error: 'LLM no pudo parsear: ' + e.message }, 502, cors(env));
+      return json({ error: 'LLM no pudo parsear: ' + e.message }, 502, cors(env, req));
     }
     const date = parsed.date && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : today;
     const dayKey = parsed.day_key || 'fullbody';
@@ -1174,13 +1272,13 @@ REGLAS:
         s.weight_kg ?? null, s.rir ?? null, date,
       ).run();
     }
-    return json({ ok: true, session: sess, day_key: dayKey, date, sets_count: sets.length }, 200, cors(env));
+    return json({ ok: true, session: sess, day_key: dayKey, date, sets_count: sets.length }, 200, cors(env, req));
   }
 
   // ============= AJUSTAR ENTRENO DE HOY (LLM) =============
   if (p === '/api/gym/adjust-today' && method === 'POST') {
     const { instruction, day_key, current_blocks } = await req.json();
-    if (!instruction) return json({ error: 'falta instruction' }, 400, cors(env));
+    if (!instruction) return json({ error: 'falta instruction' }, 400, cors(env, req));
     const profile = await db.getProfile();
     const prefs = profile.gym_preferences || '';
     const sys = `Eres el entrenador personal de RJJ. Vas a MODIFICAR el entreno de HOY según una instrucción del usuario, manteniendo el objetivo (hipertrofia funcional, ganar masa) y respetando preferencias del gym.
@@ -1236,16 +1334,16 @@ Devuelve SOLO el JSON. next_days debe incluir mañana (${tomorrow}) y pasado (${
       const { results: planRows } = await db.d1.prepare(
         `SELECT date, type, day_key, reason FROM pt_plan WHERE date >= ? ORDER BY date ASC LIMIT 7`,
       ).bind(today).all();
-      return json({ blocks: out.blocks || [], day_key: out.day_key, rationale: out.rationale, plan_update: planRows || [] }, 200, cors(env));
+      return json({ blocks: out.blocks || [], day_key: out.day_key, rationale: out.rationale, plan_update: planRows || [] }, 200, cors(env, req));
     } catch (e) {
-      return json({ error: 'LLM falló: ' + e.message }, 502, cors(env));
+      return json({ error: 'LLM falló: ' + e.message }, 502, cors(env, req));
     }
   }
 
   // ============= ALTERNATIVAS DE EJERCICIO (LLM) =============
   if (p === '/api/gym/alternatives' && method === 'POST') {
     const { current, rejected = [], block_type = 'exercise' } = await req.json();
-    if (!current?.name) return json({ error: 'falta current.name' }, 400, cors(env));
+    if (!current?.name) return json({ error: 'falta current.name' }, 400, cors(env, req));
     const profile = await db.getProfile();
     const prefs = profile.gym_preferences || '';
     const sys = `Eres el entrenador personal de RJJ. Te pide UNA alternativa al ejercicio actual.
@@ -1272,9 +1370,9 @@ Dame UNA alternativa.`;
       ], { jsonOnly: true, env });
       const m = reply.match(/\{[\s\S]*\}/);
       const alt = JSON.parse(m ? m[0] : reply);
-      return json({ alt }, 200, cors(env));
+      return json({ alt }, 200, cors(env, req));
     } catch (e) {
-      return json({ error: e.message }, 500, cors(env));
+      return json({ error: e.message }, 500, cors(env, req));
     }
   }
 
@@ -1283,14 +1381,14 @@ Dame UNA alternativa.`;
     const from = url.searchParams.get('from') || undefined;
     const days = Math.min(parseInt(url.searchParams.get('days') || '7', 10), 14);
     const plan = await getPlan(env, db, from, days);
-    return json({ plan }, 200, cors(env));
+    return json({ plan }, 200, cors(env, req));
   }
   if (p === '/api/pt/refresh' && method === 'POST') {
     try {
       const plan = await generatePlan(env, db);
-      return json({ plan }, 200, cors(env));
+      return json({ plan }, 200, cors(env, req));
     } catch (e) {
-      return json({ error: e.message }, 502, cors(env));
+      return json({ error: e.message }, 502, cors(env, req));
     }
   }
 
@@ -1299,7 +1397,7 @@ Dame UNA alternativa.`;
 
   if (p === '/api/cycling/active' && method === 'GET') {
     const s = await cyc.getActive();
-    return json({ active: s || null }, 200, cors(env));
+    return json({ active: s || null }, 200, cors(env, req));
   }
 
   if (p === '/api/cycling/start' && method === 'POST') {
@@ -1310,120 +1408,120 @@ Dame UNA alternativa.`;
       garmin_activity_id: body.garmin_activity_id,
       notes: body.notes,
     });
-    return json(session, 200, cors(env));
+    return json(session, 200, cors(env, req));
   }
 
   if (p === '/api/cycling/end' && method === 'POST') {
     const { id, summary } = await req.json();
-    if (!id) return json({ error: 'falta id' }, 400, cors(env));
+    if (!id) return json({ error: 'falta id' }, 400, cors(env, req));
     await cyc.endSession(id, summary || {});
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   if (p === '/api/cycling/trackpoint' && method === 'POST') {
     const { session_id, point } = await req.json();
-    if (!session_id || !point) return json({ error: 'faltan session_id/point' }, 400, cors(env));
+    if (!session_id || !point) return json({ error: 'faltan session_id/point' }, 400, cors(env, req));
     await cyc.insertTrackpoint(session_id, point);
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   // Bulk: enviar múltiples trackpoints (sync offline → online)
   if (p === '/api/cycling/trackpoints/batch' && method === 'POST') {
     const { session_id, points } = await req.json();
-    if (!session_id || !Array.isArray(points)) return json({ error: 'faltan session_id/points' }, 400, cors(env));
+    if (!session_id || !Array.isArray(points)) return json({ error: 'faltan session_id/points' }, 400, cors(env, req));
     const n = await cyc.insertTrackpointsBatch(session_id, points);
-    return json({ ok: true, inserted: n }, 200, cors(env));
+    return json({ ok: true, inserted: n }, 200, cors(env, req));
   }
 
   if (p === '/api/cycling/sessions' && method === 'GET') {
     const limit = Math.min(parseInt(url.searchParams.get('limit') || '30', 10), 100);
-    return json({ sessions: await cyc.listSessions(limit) }, 200, cors(env));
+    return json({ sessions: await cyc.listSessions(limit) }, 200, cors(env, req));
   }
 
   if (p.startsWith('/api/cycling/session/') && method === 'GET' && !p.endsWith('/process') && !p.endsWith('/trackpoints')) {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const sess = await cyc.getSession(id);
-    return json(sess || { error: 'not found' }, sess ? 200 : 404, cors(env));
+    return json(sess || { error: 'not found' }, sess ? 200 : 404, cors(env, req));
   }
   if (p.startsWith('/api/cycling/session/') && p.endsWith('/stats') && method === 'GET') {
-    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const stats = await cyc.computeSessionStats(id);
-    return json(stats || { error: 'sin datos' }, stats ? 200 : 404, cors(env));
+    return json(stats || { error: 'sin datos' }, stats ? 200 : 404, cors(env, req));
   }
   if (p.startsWith('/api/cycling/session/') && p.endsWith('/splits') && method === 'GET') {
-    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const every = parseFloat(url.searchParams.get('every') || '1') || 1;
-    return json({ splits: await cyc.computeSessionSplits(id, every) }, 200, cors(env));
+    return json({ splits: await cyc.computeSessionSplits(id, every) }, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/session/') && p.endsWith('/attempts') && method === 'GET') {
-    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
-    return json({ attempts: await cyc.listSessionAttempts(id) }, 200, cors(env));
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
+    return json({ attempts: await cyc.listSessionAttempts(id) }, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/session/') && method === 'PATCH') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const body = await req.json();
     if (body.name !== undefined) await cyc.updateSessionName(id, body.name || null);
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/session/') && method === 'DELETE') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     await env.DB.prepare('DELETE FROM cycling_trackpoint WHERE session_id = ?').bind(id).run();
     await env.DB.prepare('DELETE FROM cycling_segment_attempt WHERE session_id = ?').bind(id).run();
     await env.DB.prepare('DELETE FROM cycling_session WHERE id = ?').bind(id).run();
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
 
   // Segmentos
   if (p === '/api/cycling/segments' && method === 'GET') {
-    return json({ segments: await cyc.listSegments() }, 200, cors(env));
+    return json({ segments: await cyc.listSegments() }, 200, cors(env, req));
   }
   if (p === '/api/cycling/segments' && method === 'POST') {
     const body = await req.json();
     const seg = await cyc.createSegment(body);
-    return json(seg, 200, cors(env));
+    return json(seg, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/segments/') && p.endsWith('/attempts') && method === 'GET') {
-    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
-    return json({ attempts: await cyc.listSegmentAttempts(id) }, 200, cors(env));
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
+    return json({ attempts: await cyc.listSegmentAttempts(id) }, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/segments/') && method === 'PATCH') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const body = await req.json();
     if (body.name !== undefined) await cyc.updateSegmentName(id, body.name || 'Segmento');
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/segments/') && p.endsWith('/backfill') && method === 'POST') {
-    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const result = await cyc.backfillSegmentAttempts(id);
-    return json(result, 200, cors(env));
+    return json(result, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/segments/') && method === 'DELETE') {
-    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     await cyc.deleteSegment(id);
-    return json({ ok: true }, 200, cors(env));
+    return json({ ok: true }, 200, cors(env, req));
   }
   // Post-producción: procesa segmentos para una sesión y devuelve passes
   if (p.startsWith('/api/cycling/session/') && p.endsWith('/process') && method === 'POST') {
-    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const result = await cyc.processSessionSegments(id);
-    return json(result, 200, cors(env));
+    return json(result, 200, cors(env, req));
   }
   // Trackpoints crudos de una sesión (para mapa del editor de segmentos)
   if (p.startsWith('/api/cycling/session/') && p.endsWith('/trackpoints') && method === 'GET') {
-    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env));
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const { results } = await env.DB.prepare(
       'SELECT lat, lng, ts, speed_kmh, heart_rate, altitude_m FROM cycling_trackpoint WHERE session_id = ? ORDER BY ts ASC',
     ).bind(id).all();
-    return json({ trackpoints: results || [] }, 200, cors(env));
+    return json({ trackpoints: results || [] }, 200, cors(env, req));
   }
 
-  return json({ error: 'not found', path: p }, 404, cors(env));
+  return json({ error: 'not found', path: p }, 404, cors(env, req));
 }
 
 export default {
   async fetch(req, env, ctx) {
     try { return await handle(req, env, ctx); }
-    catch (e) { console.error(e); return json({ error: e.message }, 500, cors(env)); }
+    catch (e) { console.error(e); return json({ error: e.message }, 500, cors(env, req)); }
   },
 
   async scheduled(event, env, ctx) {

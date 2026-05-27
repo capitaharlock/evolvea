@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Evolvea">
-  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=93">
-  <link rel="alternate icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=93">
-  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch.png?v=93">
-  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=93">
-  <link rel="stylesheet" href="/css/app.css?v=93">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=95">
+  <link rel="alternate icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=95">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch.png?v=95">
+  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=95">
+  <link rel="stylesheet" href="/css/app.css?v=95">
 </head>
 <body x-data="app">
   <!-- Pull-to-refresh indicator -->
@@ -28,7 +28,9 @@
     <!-- ONBOARDING (primera vez) -->
     <section x-show="view === 'onboarding'" class="view onboarding-view" x-cloak>
       <div class="onboard-hero">
-        <div class="onboard-emoji">🚴</div>
+        <div class="onboard-logo" aria-hidden="true">
+          <img src="/icons/icon-192.png?v=95" alt="" width="96" height="96">
+        </div>
         <h1 class="onboard-title">Evolvea</h1>
         <p class="onboard-sub muted">
           Para que la app funcione bien, necesita estos permisos.
@@ -36,47 +38,84 @@
         </p>
       </div>
       <div class="onboard-list">
-        <div class="onboard-row" :class="'perm-' + onboarding.gps">
-          <span class="onboard-ico">📍</span>
+        <button type="button" class="onboard-row" :class="'perm-' + onboarding.gps"
+                @click="retryPermission('gps')" :disabled="onboarding.requesting"
+                :title="onboarding.gps === 'denied' ? 'Denegado: actívalo en Ajustes del sistema' : 'Pedir de nuevo'">
+          <span class="onboard-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s7-7.5 7-13a7 7 0 1 0-14 0c0 5.5 7 13 7 13z"/>
+              <circle cx="12" cy="9" r="2.5"/>
+            </svg>
+          </span>
           <div class="onboard-text">
             <div class="onboard-name">Ubicación (GPS)</div>
             <div class="muted small">Para registrar rutas de bici, segmentos y velocidad.</div>
           </div>
           <span class="onboard-state" x-text="onboarding.gps === 'granted' ? '✓' : onboarding.gps === 'denied' ? '✕' : '·'"></span>
-        </div>
-        <div class="onboard-row" :class="'perm-' + onboarding.cam">
-          <span class="onboard-ico">📷</span>
+        </button>
+        <button type="button" class="onboard-row" :class="'perm-' + onboarding.cam"
+                @click="retryPermission('cam')" :disabled="onboarding.requesting"
+                :title="onboarding.cam === 'denied' ? 'Denegado: actívalo en Ajustes del sistema' : 'Pedir de nuevo'">
+          <span class="onboard-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+          </span>
           <div class="onboard-text">
             <div class="onboard-name">Cámara</div>
             <div class="muted small">Para fotografiar comidas y analizar las calorías.</div>
           </div>
           <span class="onboard-state" x-text="onboarding.cam === 'granted' ? '✓' : onboarding.cam === 'denied' ? '✕' : '·'"></span>
-        </div>
-        <div class="onboard-row" :class="'perm-' + onboarding.mic">
-          <span class="onboard-ico">🎙</span>
+        </button>
+        <button type="button" class="onboard-row" :class="'perm-' + onboarding.mic"
+                @click="retryPermission('mic')" :disabled="onboarding.requesting"
+                :title="onboarding.mic === 'denied' ? 'Denegado: actívalo en Ajustes del sistema' : 'Pedir de nuevo'">
+          <span class="onboard-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="12" rx="3"/>
+              <path d="M5 11a7 7 0 0 0 14 0"/>
+              <path d="M12 18v3"/>
+            </svg>
+          </span>
           <div class="onboard-text">
             <div class="onboard-name">Micrófono</div>
             <div class="muted small">Para dictar comidas o entrenos por voz.</div>
           </div>
           <span class="onboard-state" x-text="onboarding.mic === 'granted' ? '✓' : onboarding.mic === 'denied' ? '✕' : '·'"></span>
-        </div>
-        <div class="onboard-row" :class="'perm-' + onboarding.notif">
-          <span class="onboard-ico">🔔</span>
+        </button>
+        <button type="button" class="onboard-row" :class="'perm-' + onboarding.notif"
+                @click="retryPermission('notif')" :disabled="onboarding.requesting"
+                :title="onboarding.notif === 'denied' ? 'Denegado: actívalo en Ajustes del sistema' : 'Pedir de nuevo'">
+          <span class="onboard-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 9a6 6 0 0 1 12 0c0 4 2 6 2 6H4s2-2 2-6z"/>
+              <path d="M10 20a2 2 0 0 0 4 0"/>
+            </svg>
+          </span>
           <div class="onboard-text">
             <div class="onboard-name">Notificaciones</div>
             <div class="muted small">Para avisarte del coach IA y recordatorios.</div>
           </div>
           <span class="onboard-state" x-text="onboarding.notif === 'granted' ? '✓' : onboarding.notif === 'denied' ? '✕' : '·'"></span>
-        </div>
+        </button>
       </div>
       <div class="onboard-actions">
+        <!-- Mostrar el botón sólo si queda algún permiso pendiente -->
         <button class="cta-train onboard-primary"
+                x-show="!onboardingAllResolved"
                 @click="requestAllPermissions()"
                 :disabled="onboarding.requesting">
-          <span x-text="onboarding.requesting ? '⏳ Pidiendo permisos…' : '✓ Conceder permisos'"></span>
+          <span x-text="onboarding.requesting
+            ? 'Pidiendo permisos…'
+            : (onboardingAnyResolved
+              ? ('Conceder ' + onboardingPending.length + ' restantes')
+              : 'Conceder permisos')"></span>
         </button>
         <button class="secondary onboard-skip" @click="finishOnboarding()">
-          <span x-text="(onboarding.gps === 'granted' || onboarding.cam === 'granted') ? 'Continuar' : 'Saltar por ahora'"></span>
+          <span x-text="onboardingAllResolved
+            ? 'Continuar'
+            : (onboardingAnyResolved ? 'Continuar sin el resto' : 'Saltar por ahora')"></span>
         </button>
       </div>
       <p class="muted small onboard-foot">
@@ -2413,6 +2452,6 @@
     </nav>
   </main>
 
-  <script type="module" src="/js/app.js?v=93"></script>
+  <script type="module" src="/js/app.js?v=95"></script>
 </body>
 </html>

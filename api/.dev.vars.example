@@ -1,7 +1,24 @@
-SUPABASE_URL="https://YOUR_PROJECT.supabase.co"
-SUPABASE_SERVICE_ROLE_KEY="eyJ..."
+# Secrets del Worker — copiar a `.dev.vars` y rellenar. NUNCA subir a git.
+# Después de rellenar, sube todo a producción con: ./upload-secrets.sh
+
+# Bearer token único que protege la API. Generar con:
+#   openssl rand -base64 48
+ACCESS_TOKEN="REPLACE_WITH_32+_BYTES_BASE64"
+
+# Clave AES-GCM para cifrar credenciales Garmin en D1. 32 bytes en base64:
+#   openssl rand -base64 32
+ENCRYPTION_KEY="REPLACE_WITH_BASE64_32_BYTES"
+
+# Web Push (VAPID). Generar el par con:
+#   npx web-push generate-vapid-keys
 VAPID_PUBLIC_KEY="B..."
 VAPID_PRIVATE_KEY="..."
 VAPID_SUBJECT="mailto:tu@email.com"
-ENCRYPTION_KEY="base64-de-32-bytes-aleatorios"
-MEAL_AGENT_URL="https://meal-agent.example.com/analyze"
+
+# OpenRouter (LLM coach + nutrición). Crea una key en https://openrouter.ai/keys
+OPENROUTER_API_KEY="sk-or-v1-..."
+
+# Opcionales (sólo si usas estos providers directamente, no por OpenRouter):
+# ANTHROPIC_API_KEY="sk-ant-..."
+# OPENAI_API_KEY="sk-..."
+# DEEPSEEK_API_KEY="sk-..."

@@ -80,6 +80,12 @@ Cada release toca:
 
 Visible en la app en Ajustes → Acerca de.
 
+## Seguridad
+
+El repo es público; los datos no. Ver [SECURITY.md](SECURITY.md) para el modelo
+completo (bearer token, CORS allowlist, rate limiting, cifrado de credenciales
+Garmin, rotación de tokens).
+
 ## Convenciones
 
 - Idioma de la UI: español.

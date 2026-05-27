@@ -2187,7 +2187,15 @@ textarea { min-height: 60px; resize: vertical; }
 }
 .onboard-hero { text-align: center; margin-top: 16px; }
 .onboard-emoji { font-size: 64px; line-height: 1; }
-.onboard-title { font-size: 28px; margin: 8px 0 4px; font-weight: 800; }
+.onboard-logo {
+  display: inline-flex;
+  width: 96px; height: 96px;
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow: 0 10px 28px -10px rgba(0,0,0,0.55);
+}
+.onboard-logo img { width: 100%; height: 100%; display: block; }
+.onboard-title { font-size: 28px; margin: 14px 0 4px; font-weight: 800; letter-spacing: -0.4px; }
 .onboard-sub { font-size: 14px; line-height: 1.5; }
 .onboard-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .onboard-row {
@@ -2196,11 +2204,31 @@ textarea { min-height: 60px; resize: vertical; }
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 14px;
-  transition: border-color 0.2s ease, background 0.2s ease;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.1s ease;
+  /* reset button defaults */
+  width: 100%;
+  margin: 0;
+  font-family: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-height: 0;
 }
+.onboard-row:hover:not(:disabled) { border-color: var(--accent); }
+.onboard-row:active:not(:disabled) { transform: scale(0.995); }
+.onboard-row:disabled { cursor: default; }
 .onboard-row.perm-granted { border-color: rgba(34,197,94,0.55); background: rgba(34,197,94,0.06); }
 .onboard-row.perm-denied  { border-color: rgba(239,68,68,0.55); background: rgba(239,68,68,0.06); }
-.onboard-ico { font-size: 26px; line-height: 1; }
+.onboard-row.perm-granted:hover:not(:disabled) { border-color: rgba(34,197,94,0.55); }
+.onboard-ico {
+  width: 28px; height: 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text);
+  flex-shrink: 0;
+}
+.onboard-row.perm-granted .onboard-ico { color: #22c55e; }
+.onboard-row.perm-denied  .onboard-ico { color: #ef4444; }
+.onboard-ico svg { width: 24px; height: 24px; }
 .onboard-text { flex: 1; min-width: 0; }
 .onboard-name { font-weight: 700; font-size: 15px; margin-bottom: 2px; }
 .onboard-state {

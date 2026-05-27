@@ -552,11 +552,23 @@ function appComponent() {
       gps: 'pending', cam: 'pending', mic: 'pending', notif: 'pending',
       requesting: false,
     },
-    async requestAllPermissions() {
-      this.onboarding.requesting = true;
-      // GPS
-      try {
-        await new Promise((resolve) => {
+    // Lista de permisos todavía sin resolver. `prompt` también cuenta porque el
+    // navegador no lo concedió: el usuario lo dejó a medias.
+    get onboardingPending() {
+      const keys = ['gps','cam','mic','notif'];
+      return keys.filter((k) => this.onboarding[k] === 'pending' || this.onboarding[k] === 'prompt');
+    },
+    get onboardingAllResolved() { return this.onboardingPending.length === 0; },
+    get onboardingAnyResolved() {
+      const keys = ['gps','cam','mic','notif'];
+      return keys.some((k) => this.onboarding[k] !== 'pending');
+    },
+    permLabel(kind) {
+      return { gps: 'la ubicación', cam: 'la cámara', mic: 'el micrófono', notif: 'las notificaciones' }[kind] || 'el permiso';
+    },
+    async _requestPermission(kind) {
+      if (kind === 'gps') {
+        return new Promise((resolve) => {
           if (!navigator.geolocation) { this.onboarding.gps = 'unsupported'; return resolve(); }
           navigator.geolocation.getCurrentPosition(
             () => { this.onboarding.gps = 'granted'; resolve(); },
@@ -564,27 +576,53 @@ function appComponent() {
             { timeout: 10000 },
           );
         });
-      } catch { this.onboarding.gps = 'error'; }
-      // Cámara
-      try {
-        const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-        s.getTracks().forEach((t) => t.stop());
-        this.onboarding.cam = 'granted';
-      } catch { this.onboarding.cam = 'denied'; }
-      // Micro
-      try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-        s.getTracks().forEach((t) => t.stop());
-        this.onboarding.mic = 'granted';
-      } catch { this.onboarding.mic = 'denied'; }
-      // Notificaciones
-      try {
-        if (!('Notification' in window)) { this.onboarding.notif = 'unsupported'; }
-        else {
+      }
+      if (kind === 'cam') {
+        try {
+          const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          s.getTracks().forEach((t) => t.stop());
+          this.onboarding.cam = 'granted';
+        } catch { this.onboarding.cam = 'denied'; }
+        return;
+      }
+      if (kind === 'mic') {
+        try {
+          const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+          s.getTracks().forEach((t) => t.stop());
+          this.onboarding.mic = 'granted';
+        } catch { this.onboarding.mic = 'denied'; }
+        return;
+      }
+      if (kind === 'notif') {
+        try {
+          if (!('Notification' in window)) { this.onboarding.notif = 'unsupported'; return; }
           const r = await Notification.requestPermission();
           this.onboarding.notif = r === 'granted' ? 'granted' : (r === 'denied' ? 'denied' : 'prompt');
-        }
-      } catch { this.onboarding.notif = 'error'; }
+        } catch { this.onboarding.notif = 'error'; }
+      }
+    },
+    // Pide solo los permisos todavía pendientes. Si ya está todo resuelto, no hace nada.
+    async requestAllPermissions() {
+      const pending = this.onboardingPending;
+      if (pending.length === 0) return;
+      this.onboarding.requesting = true;
+      for (const kind of pending) {
+        await this._requestPermission(kind);
+      }
+      this.onboarding.requesting = false;
+    },
+    // Re-intenta un solo permiso (cuando el usuario pulsa la fila). Si el navegador
+    // ya lo tiene `denied` no abrirá prompt (limitación del navegador), pero al menos
+    // damos feedback.
+    async retryPermission(kind) {
+      if (this.onboarding.requesting) return;
+      this.onboarding.requesting = true;
+      const before = this.onboarding[kind];
+      await this._requestPermission(kind);
+      // Si el navegador devuelve denied otra vez, avisar al usuario con un toast
+      if (before === 'denied' && this.onboarding[kind] === 'denied') {
+        this.toast?.(`${this.permLabel(kind)}: actívalo en Ajustes del navegador / sistema.`);
+      }
       this.onboarding.requesting = false;
     },
     finishOnboarding() {
@@ -3853,8 +3891,8 @@ window.app = appComponent;
 
 // Versión deployada (incrementar al hacer deploy)
 window.APP_VERSION = {
-  version: 'v93',
-  builtAt: '2026-05-27T17:30:00Z',
+  version: 'v95',
+  builtAt: '2026-05-27T19:00:00Z',
 };
 
 // Directiva Alpine para number count-up: x-num="value"
