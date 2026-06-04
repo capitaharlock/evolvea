@@ -76,6 +76,9 @@ CREATE INDEX IF NOT EXISTS coach_messages_user_idx ON coach_messages (user_id, c
 CREATE INDEX IF NOT EXISTS gym_session_user_idx    ON gym_session (user_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_cycling_session_user ON cycling_session (user_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_cycling_segment_user ON cycling_segment (user_id);
+-- workouts: prod tiene UNIQUE(garmin_id) global. insertWorkout usa
+-- ON CONFLICT(user_id, garmin_id) → necesita este índice único compuesto.
+CREATE UNIQUE INDEX IF NOT EXISTS workouts_user_garmin_idx ON workouts (user_id, garmin_id);
 
 -- 3. profile: recrear (quita CHECK(id=1), añade user_id UNIQUE) -----------
 ALTER TABLE profile RENAME TO profile_old;
@@ -100,23 +103,27 @@ CREATE TABLE profile (
   updated_at TEXT DEFAULT (datetime('now'))
 );
 -- Copia la fila legada (id=1) como profile del usuario 1.
--- NOTA: garmin_oauth1/2_* NO se copian a propósito: en la BD legada esas columnas
--- pueden no existir (un bug del whitelist impedía persistirlas), así que se dejan
--- NULL → una re-login a Garmin las regenera. Inofensivo.
+-- Lista de columnas = exactamente las que existen en la BD de prod (verificadas
+-- contra el backup): prod tiene vision_model + garmin_oauth1/2_* pero NO
+-- vision_provider ni current_version_id (esos quedan NULL en la tabla nueva).
 INSERT INTO profile (user_id, display_name, weight_kg, height_cm, body_fat_pct, age,
   target_calories, target_protein_g, target_carbs_g, target_fat_g, surplus_pct, protein_per_kg,
-  goal, target_weight_kg, llm_provider, llm_model, llm_api_key, nutrition_provider, nutrition_model,
-  nutrition_api_key, vision_provider, vision_model, current_version_id,
+  llm_provider, llm_model, llm_api_key, nutrition_provider, nutrition_model, nutrition_api_key,
   checkin_start_hour, checkin_end_hour, checkin_interval_min, notifications_enabled,
-  timezone, push_subscription, gym_equipment, gym_preferences, garmin_email_enc, garmin_password_enc,
-  garmin_last_sync_at, garmin_last_error, updated_at)
+  timezone, push_subscription, garmin_email_enc, garmin_password_enc,
+  garmin_last_sync_at, garmin_last_error, updated_at,
+  vision_model, garmin_oauth1_token, garmin_oauth1_secret, garmin_oauth2_token,
+  garmin_oauth2_expires_at, garmin_oauth2_refresh_token, gym_equipment, gym_preferences,
+  goal, target_weight_kg)
 SELECT 1, display_name, weight_kg, height_cm, body_fat_pct, age,
   target_calories, target_protein_g, target_carbs_g, target_fat_g, surplus_pct, protein_per_kg,
-  goal, target_weight_kg, llm_provider, llm_model, llm_api_key, nutrition_provider, nutrition_model,
-  nutrition_api_key, vision_provider, vision_model, current_version_id,
+  llm_provider, llm_model, llm_api_key, nutrition_provider, nutrition_model, nutrition_api_key,
   checkin_start_hour, checkin_end_hour, checkin_interval_min, notifications_enabled,
-  timezone, push_subscription, gym_equipment, gym_preferences, garmin_email_enc, garmin_password_enc,
-  garmin_last_sync_at, garmin_last_error, updated_at
+  timezone, push_subscription, garmin_email_enc, garmin_password_enc,
+  garmin_last_sync_at, garmin_last_error, updated_at,
+  vision_model, garmin_oauth1_token, garmin_oauth1_secret, garmin_oauth2_token,
+  garmin_oauth2_expires_at, garmin_oauth2_refresh_token, gym_equipment, gym_preferences,
+  goal, target_weight_kg
 FROM profile_old WHERE id = 1;
 DROP TABLE profile_old;
 
