@@ -19,5 +19,12 @@ dist/
 .idea/
 .vscode/
 
-# Notas internas de roadmap (no se publican)
-_plan/
+# MeshKore (§2.2) — solo se commitea public/, STANDARD_VERSION y protocols/.
+# Credenciales, estado generado, logs y runtime quedan per-máquina.
+.meshkore/*
+!.meshkore/public/
+!.meshkore/public/**
+!.meshkore/STANDARD_VERSION
+!.meshkore/protocols/
+!.meshkore/protocols/**
+.meshkore/protocols/log/

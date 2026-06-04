@@ -1,0 +1,62 @@
+version: 1
+id: evolvea
+type: dev
+name: "Evolvea"
+description: "PWA mono-usuario de salud/fitness en Cloudflare (nutrición, gym, ciclismo)."
+
+# LOCAL-ONLY. Sin hub remoto, sin cluster. El daemon (si se arranca) escucha
+# solo en localhost. No se publica ni se federa con meshkore.com.
+transport:
+  protocol: websocket
+  endpoint: ws://localhost:5570/ws
+  # fallback: (ninguno — local-only)
+
+architect:
+  port: 5570
+
+git:
+  repo: ""            # local-only
+  branch: main
+  auto_pull: false
+  auto_commit: false
+
+profile:
+  capabilities: []
+  visible_in_directory: false
+
+admission:
+  mode: manual
+  approval: manual
+
+members:
+  - id: ricart
+    role: coordinator
+    pubkey: "local"               # local-only: sin clave de cluster expuesta
+    pubkey_fingerprint: "local"
+    github_user: ricart
+    authorized_at: 2026-06-04
+    authorized_by: ricart
+
+modules:
+  - id: general
+    kind: area
+    description: "Trabajo transversal sin módulo concreto."
+  - id: web
+    name: "Frontend PWA"
+    kind: code
+    path: web/
+    description: "Alpine.js + Service Worker, sin build."
+  - id: api
+    name: "Worker API"
+    kind: code
+    path: api/
+    description: "Cloudflare Worker + D1 + cron + Web Push."
+  - id: d1
+    name: "Esquema D1"
+    kind: spec
+    path: d1/
+    description: "Esquema SQLite. Migraciones manuales tras cada ALTER."
+  - id: multi-user
+    name: "Multiusuario / Auth"
+    kind: area
+    description: "Migrar de mono-usuario (un ACCESS_TOKEN global, profile id=1) a multiusuario con autenticación y datos particionados por usuario."
