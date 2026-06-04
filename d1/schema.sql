@@ -1,5 +1,7 @@
--- Cloudflare D1 schema (SQLite). Mono-usuario.
--- Aplica con:  wrangler d1 execute rjj-trainer --file=d1/schema.sql --remote
+-- Cloudflare D1 schema (SQLite). Multiusuario (M2): cada tabla de datos lleva
+-- user_id. Para BD ya existentes, NO re-ejecutar este fichero: aplicar la
+-- migración d1/migrations/2026-06-04-multiuser.sql (añade columnas + backfill).
+-- Aplica (BD nueva) con:  wrangler d1 execute rjj-trainer --file=d1/schema.sql --remote
 
 CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
@@ -28,9 +30,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions(expires_at);
 
--- Perfil + objetivos (1 fila, id=1)
+-- Perfil + objetivos (1 fila por usuario)
 CREATE TABLE IF NOT EXISTS profile (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER UNIQUE REFERENCES users(id),
   display_name TEXT DEFAULT 'crack',
   weight_kg REAL,
   height_cm REAL,
@@ -72,10 +75,12 @@ CREATE TABLE IF NOT EXISTS profile (
   updated_at TEXT DEFAULT (datetime('now'))
 );
 
-INSERT OR IGNORE INTO profile (id) VALUES (1);
+-- (Las filas de profile se crean al hacer signup; el usuario legado id=1 se
+--  rellena en la migración multiusuario.)
 
 CREATE TABLE IF NOT EXISTS meals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   eaten_at TEXT NOT NULL DEFAULT (datetime('now')),
   source TEXT DEFAULT 'manual',               -- manual|llm
   description TEXT,
@@ -91,25 +96,30 @@ CREATE TABLE IF NOT EXISTS meals (
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS meals_date_idx ON meals (eaten_at DESC);
+CREATE INDEX IF NOT EXISTS meals_user_idx ON meals (user_id, eaten_at DESC);
 
 CREATE TABLE IF NOT EXISTS workouts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   started_at TEXT NOT NULL,
   duration_min INTEGER,
   type TEXT,
   calories REAL,
   avg_hr INTEGER,
   max_hr INTEGER,
-  garmin_id TEXT UNIQUE,
+  garmin_id TEXT,
   notes TEXT,
   source TEXT DEFAULT 'manual',
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(user_id, garmin_id)
 );
 CREATE INDEX IF NOT EXISTS workouts_date_idx ON workouts (started_at DESC);
+CREATE INDEX IF NOT EXISTS workouts_user_idx ON workouts (user_id, started_at DESC);
 
--- Resumen Garmin diario
+-- Resumen Garmin diario (por usuario)
 CREATE TABLE IF NOT EXISTS daily_summary (
-  date TEXT PRIMARY KEY,                       -- YYYY-MM-DD
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  date TEXT NOT NULL,                          -- YYYY-MM-DD
   steps INTEGER,
   calories_burned REAL,
   resting_hr INTEGER,
@@ -118,12 +128,14 @@ CREATE TABLE IF NOT EXISTS daily_summary (
   sleep_quality TEXT,
   intensity_minutes INTEGER,
   raw TEXT,
-  updated_at TEXT DEFAULT (datetime('now'))
+  updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, date)
 );
 
 -- Histórico de peso / grasa / medidas (manual)
 CREATE TABLE IF NOT EXISTS body_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   measured_at TEXT NOT NULL DEFAULT (datetime('now')),
   weight_kg REAL,
   body_fat_pct REAL,
@@ -132,10 +144,12 @@ CREATE TABLE IF NOT EXISTS body_log (
   notes TEXT
 );
 CREATE INDEX IF NOT EXISTS body_log_date_idx ON body_log (measured_at DESC);
+CREATE INDEX IF NOT EXISTS body_log_user_idx ON body_log (user_id, measured_at DESC);
 
 -- Mensajes coach (chat + check-ins)
 CREATE TABLE IF NOT EXISTS coach_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   role TEXT CHECK (role IN ('user','coach','system')) NOT NULL,
   content TEXT NOT NULL,
   notified INTEGER DEFAULT 0,
@@ -143,10 +157,12 @@ CREATE TABLE IF NOT EXISTS coach_messages (
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS coach_messages_idx ON coach_messages (created_at DESC);
+CREATE INDEX IF NOT EXISTS coach_messages_user_idx ON coach_messages (user_id, created_at DESC);
 
 -- Gym Coach: programa activo del usuario + sesiones + sets + eventos
 CREATE TABLE IF NOT EXISTS gym_user_program (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER UNIQUE REFERENCES users(id),
   program_key TEXT NOT NULL,
   started_at TEXT DEFAULT (datetime('now')),
   current_day_index INTEGER DEFAULT 0,
@@ -157,6 +173,7 @@ CREATE TABLE IF NOT EXISTS gym_user_program (
 
 CREATE TABLE IF NOT EXISTS gym_session (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   program_key TEXT NOT NULL,
   day_key TEXT NOT NULL,
   day_index INTEGER,
@@ -168,6 +185,7 @@ CREATE TABLE IF NOT EXISTS gym_session (
 
 CREATE TABLE IF NOT EXISTS gym_set (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   session_id INTEGER NOT NULL,
   exercise_key TEXT,
   exercise_name TEXT,
@@ -181,6 +199,7 @@ CREATE TABLE IF NOT EXISTS gym_set (
 
 CREATE TABLE IF NOT EXISTS gym_event (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   session_id INTEGER NOT NULL,
   block_index INTEGER,
   block_type TEXT,
@@ -192,11 +211,13 @@ CREATE TABLE IF NOT EXISTS gym_event (
 );
 
 CREATE INDEX IF NOT EXISTS gym_session_started_idx ON gym_session(started_at DESC);
+CREATE INDEX IF NOT EXISTS gym_session_user_idx ON gym_session(user_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS gym_set_session_idx ON gym_set(session_id, set_index);
 
 -- Evaluaciones nutricionales (LLM, bajo demanda)
 CREATE TABLE IF NOT EXISTS nutrition_evaluation (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   evaluated_at TEXT DEFAULT (datetime('now')),
   period_start TEXT NOT NULL,                       -- YYYY-MM-DD
   period_end TEXT NOT NULL,
@@ -214,6 +235,7 @@ CREATE INDEX IF NOT EXISTS nutrition_eval_idx ON nutrition_evaluation(evaluated_
 -- ============================================================
 CREATE TABLE IF NOT EXISTS cycling_session (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   started_at TEXT NOT NULL DEFAULT (datetime('now')),
   ended_at TEXT,
   status TEXT DEFAULT 'active',            -- active|done|aborted
@@ -232,9 +254,11 @@ CREATE TABLE IF NOT EXISTS cycling_session (
   weather_temp_c REAL
 );
 CREATE INDEX IF NOT EXISTS idx_cycling_session_started ON cycling_session(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cycling_session_user ON cycling_session(user_id, started_at DESC);
 
 CREATE TABLE IF NOT EXISTS cycling_trackpoint (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   session_id INTEGER NOT NULL,
   ts TEXT NOT NULL,
   lat REAL,
@@ -253,6 +277,7 @@ CREATE INDEX IF NOT EXISTS idx_cycling_trackpoint_session_ts ON cycling_trackpoi
 
 CREATE TABLE IF NOT EXISTS cycling_segment (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   name TEXT,
   distance_m REAL,
   start_lat REAL, start_lng REAL,
@@ -268,6 +293,7 @@ CREATE TABLE IF NOT EXISTS cycling_segment (
 
 CREATE TABLE IF NOT EXISTS cycling_segment_attempt (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
   segment_id INTEGER NOT NULL,
   session_id INTEGER NOT NULL,
   started_at TEXT, ended_at TEXT,
@@ -279,6 +305,18 @@ CREATE TABLE IF NOT EXISTS cycling_segment_attempt (
 );
 CREATE INDEX IF NOT EXISTS idx_cycling_segment_attempt_segment ON cycling_segment_attempt(segment_id, time_sec);
 CREATE INDEX IF NOT EXISTS idx_cycling_segment_attempt_session ON cycling_segment_attempt(session_id);
+CREATE INDEX IF NOT EXISTS idx_cycling_segment_user ON cycling_segment(user_id);
+
+-- Plan PT (personal trainer): un día por usuario (antes PK=date global).
+CREATE TABLE IF NOT EXISTS pt_plan (
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  date TEXT NOT NULL,                          -- YYYY-MM-DD
+  type TEXT,                                   -- gym|cycling|rest
+  day_key TEXT,
+  reason TEXT,
+  generated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, date)
+);
 
 -- meals.status / source_text / source_image / error_msg ya añadidos vía migración:
 -- ALTER TABLE meals ADD COLUMN status TEXT DEFAULT 'done';
