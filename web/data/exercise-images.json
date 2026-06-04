@@ -1,0 +1,37 @@
+{
+  "_meta": {
+    "source": "yuhonas/free-exercise-db (MIT)",
+    "url_template": "https://cdn.jsdelivr.net/gh/yuhonas/free-exercise-db@main/exercises/{id}/images/0.jpg",
+    "notes": "Mapeo manual key catálogo → id imagen. Si una entrada 404, ajustar id o vaciar url."
+  },
+  "exercises": {
+    "cable-row":            { "id": "Seated_Cable_Rows",               "alt_es": "Remo en polea sentado" },
+    "chest-supported-row":  { "id": "Bent_Over_Two-Dumbbell_Row",      "alt_es": "Remo mancuernas pecho apoyado" },
+    "db-bench":             { "id": "Dumbbell_Bench_Press",            "alt_es": "Press banca mancuernas" },
+    "db-bench-heavy":       { "id": "Dumbbell_Bench_Press",            "alt_es": "Press banca mancuernas (pesado)" },
+    "db-curl":              { "id": "Dumbbell_Bicep_Curl",             "alt_es": "Curl bíceps mancuernas" },
+    "db-shoulder-press":    { "id": "Dumbbell_Shoulder_Press",         "alt_es": "Press hombro mancuernas" },
+    "db-shrugs":            { "id": "Dumbbell_Shrug",                  "alt_es": "Encogimientos mancuernas" },
+    "farmer-carry":         { "id": "Farmers_Walk",                    "alt_es": "Paseo del granjero" },
+    "goblet-squat":         { "id": "Goblet_Squat",                    "alt_es": "Sentadilla goblet" },
+    "hammer-curl":          { "id": "Hammer_Curls",                    "alt_es": "Curl martillo" },
+    "incline-db":           { "id": "Incline_Dumbbell_Press",          "alt_es": "Press inclinado mancuernas" },
+    "kb-swing":             { "id": "Two-Arm_Kettlebell_Swing",        "alt_es": "Swing kettlebell" },
+    "lat-pulldown":         { "id": "Wide-Grip_Lat_Pulldown",          "alt_es": "Jalón al pecho agarre ancho" },
+    "leg-curl-seat":        { "id": "Seated_Leg_Curl",                 "alt_es": "Curl femoral sentado" },
+    "leg-press":            { "id": "Leg_Press",                       "alt_es": "Prensa piernas" },
+    "machine-chest":        { "id": "Machine_Bench_Press",             "alt_es": "Press pectoral máquina" },
+    "plank":                { "id": "Plank",                           "alt_es": "Plancha" },
+    "pullup-assisted":      { "id": "Pullups",                         "alt_es": "Dominadas asistidas" },
+    "pushups":              { "id": "Pushups",                         "alt_es": "Flexiones" },
+    "rdl-db":               { "id": "Stiff-Legged_Dumbbell_Deadlift",  "alt_es": "Peso muerto rumano mancuernas" },
+    "ring-rows":            { "id": "Inverted_Row",                    "alt_es": "Remo invertido en anillas" },
+    "rope-pushdown":        { "id": "Triceps_Pushdown",                "alt_es": "Extensión tríceps polea con cuerda" },
+    "seated-row":           { "id": "Seated_Cable_Rows",               "alt_es": "Remo sentado" },
+    "shoulder-press":       { "id": "Dumbbell_Shoulder_Press",         "alt_es": "Press hombro" },
+    "sled-push":            { "id": "",                                "alt_es": "Empuje de trineo (sin imagen)" },
+    "thrusters":            { "id": "",                                "alt_es": "Thrusters (sin imagen)" },
+    "walking-lunges":       { "id": "Dumbbell_Lunges",                 "alt_es": "Zancadas caminando mancuernas" },
+    "weighted-pulldown":    { "id": "Close-Grip_Front_Lat_Pulldown",   "alt_es": "Jalón agarre cerrado" }
+  }
+}

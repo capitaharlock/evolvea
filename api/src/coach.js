@@ -35,11 +35,27 @@ REGLAS ESTRICTAS:
    - 0.6-0.85: producto identificado pero estimación
    - <0.6: alta incertidumbre
 
+CALIDAD NUTRICIONAL (health_score): puntúa 1-5 basándote SOLO en la calidad del alimento, NO en macros ni encaje con objetivos. Criterio:
+ 5 = alimento integral excelente (fruta entera, verdura, legumbre, pescado fresco, huevo, frutos secos sin sal, yogur natural, cereal integral, agua).
+ 4 = sano con preparación moderada (carne magra a la plancha, pan integral, lácteo sin azúcar, patata cocida o en air-fryer sin aceite, café/té solo, tostada integral con aceite).
+ 3 = neutro / ocasional (pan blanco, arroz blanco, queso curado, vino tinto puntual, chocolate >70%, fritos en aire con poco aceite, salsa casera, café con azúcar).
+ 2 = procesado o frito habitual (embutido, bollería casera, refresco bajo en azúcar, fritura en aceite, salsa industrial, alcohol, postre azucarado).
+ 1 = ultraprocesado / azucarado / frito industrial (bollería envasada, snacks fritos, refresco azucarado, comida rápida, cereales azucarados, golosinas, alcohol fuerte).
+
+PRINCIPIOS:
+- La fruta SIEMPRE es 5 (la sandía, melón, plátano, etc. son alimentos sanos pese a su azúcar natural).
+- Una patata frita en air-fryer sin aceite es 4. Frita en aceite es 2.
+- Carne roja procesada (bacon, salchichas, embutidos) es 1-2. Carne magra cocinada simple es 4.
+- No castigues por ser calórico: aguacate, frutos secos, aceite de oliva → 5.
+- Considera la preparación si la describe el usuario.
+
 DEVUELVE SOLO JSON SIN MARKDOWN NI TEXTO EXTRA:
 {
   "description": "máximo 4-6 palabras, sin marca larga, ej: 'Yogur griego natural'",
   "ingredients": [{"item": "...", "grams": 100, "kcal": 0, "p": 0, "c": 0, "f": 0}],
   "totals": {"grams": 0, "calories": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0},
+  "health_score": 3,
+  "health_reason": "breve, ≤60 chars, ej: 'fruta entera' o 'frito industrial'",
   "confidence": 0.0,
   "notes": "asunciones que has hecho (puede ser largo, va en detalle)"
 }
@@ -115,9 +131,24 @@ export async function parseNutritionFromImage(profile, dataUrl, env, hint = null
     headers['X-Title'] = 'Evolvea';
   }
 
-  const userText = 'Analiza esta foto de comida. Estima cantidades reales con criterio.'
-    + (hint ? `\n\nINFORMACIÓN ADICIONAL DEL USUARIO (priorízala sobre tu estimación si contradice): "${hint}"` : '')
-    + '\n\nDevuelve SOLO el JSON.';
+  // Cuando hay foto + texto, queremos una SÍNTESIS de ambas señales:
+  //   • La foto aporta items visibles + tamaños/porciones.
+  //   • El texto aporta detalles no visibles: preparación (al horno vs frito),
+  //     ingredientes ocultos (masa integral, sin gluten), marca, modificadores
+  //     de porción ("la mitad", "doble ración"), salsas/aliños no visibles.
+  // El modelo debe FUNDIR ambos: si el texto dice "masa integral" sobre una
+  // foto de pizza, la descripción y los macros (más fibra, IG más bajo) reflejan eso.
+  const userText = hint
+    ? 'Analiza esta foto Y el texto del usuario como una ÚNICA fuente combinada.\n\n'
+      + `TEXTO DEL USUARIO: "${hint}"\n\n`
+      + 'INSTRUCCIONES DE FUSIÓN:\n'
+      + '• Items visibles + cantidades → de la foto.\n'
+      + '• Detalles no visibles (preparación, ingredientes ocultos, marca, modificador de porción) → del texto.\n'
+      + '• Si la foto y el texto se contradicen: gana el texto (el usuario lo sabe mejor que tú).\n'
+      + '• La descripción final debe reflejar las dos señales (ej: foto de pizza + "masa integral" → "Pizza margarita masa integral").\n'
+      + '• Los macros deben recalcularse según los matices del texto (integral aporta más fibra, frito aporta más grasa, etc.).\n\n'
+      + 'Devuelve SOLO el JSON.'
+    : 'Analiza esta foto de comida. Estima cantidades reales con criterio.\n\nDevuelve SOLO el JSON.';
   const userMessage = {
     role: 'user',
     content: [
@@ -401,12 +432,14 @@ export async function parseNutrition(profile, text, env) {
 export function buildContext(profile, daily, meals, workouts, body) {
   const w = Number(profile.weight_kg) || 75;
   const ppk = Number(profile.protein_per_kg) || 2.0;
-  const surplus = (Number(profile.surplus_pct) || 15) / 100;
+  const pct = (Number(profile.surplus_pct) || 15) / 100;
+  const goal = profile.goal || 'gain';
   const h = Number(profile.height_cm) || 175;
   const age = Number(profile.age) || 30;
   const bmr = 10 * w + 6.25 * h - 5 * age + 5;
-  const tdee = Math.round(bmr * 1.55 * (1 + surplus));
-  const targetKcal = profile.target_calories || tdee;
+  const tdee = Math.round(bmr * 1.55);
+  const factor = goal === 'lose' ? (1 - pct) : goal === 'maintain' ? 1 : (1 + pct);
+  const targetKcal = profile.target_calories || Math.round(tdee * factor);
   const targetProt = profile.target_protein_g || Math.round(w * ppk);
 
   const sumK = (k) => meals.reduce((a, m) => a + (Number(m[k]) || 0), 0);
@@ -418,8 +451,10 @@ export function buildContext(profile, daily, meals, workouts, body) {
     nombre: profile.display_name,
     hora: `${hour}:00`,
     peso_kg: profile.weight_kg,
+    peso_objetivo_kg: profile.target_weight_kg,
     grasa_pct: profile.body_fat_pct,
-    objetivo: { kcal: targetKcal, proteina_g: targetProt },
+    meta: goal, // gain|lose|maintain
+    objetivo: { kcal: targetKcal, proteina_g: targetProt, ajuste_pct: Math.round(pct * 100) },
     consumido: {
       kcal: inKcal,
       proteina_g: inProt,

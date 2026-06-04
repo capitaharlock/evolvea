@@ -24,7 +24,7 @@ export class DB {
     const ALLOWED = new Set([
       'display_name', 'weight_kg', 'height_cm', 'body_fat_pct', 'age',
       'target_calories', 'target_protein_g', 'target_carbs_g', 'target_fat_g',
-      'surplus_pct', 'protein_per_kg', 'goal',
+      'surplus_pct', 'protein_per_kg', 'goal', 'target_weight_kg',
       'llm_provider', 'llm_model', 'llm_api_key',
       'nutrition_provider', 'nutrition_model', 'nutrition_api_key',
       'vision_provider', 'vision_model',

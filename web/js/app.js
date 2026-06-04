@@ -168,8 +168,10 @@ function appComponent() {
     // Settings — navegación por secciones (sidebar desktop / dropdown mobile)
     settingsSection: 'profile',
     settingsSections: [
-      { key: 'profile', icon: '👤', label: 'Perfil' },
-      { key: 'gym',     icon: '🏋️', label: 'Gimnasio' },
+      { key: 'profile',     icon: '👤', label: 'Perfil' },
+      { key: 'goals',       icon: '🎯', label: 'Objetivos' },
+      { key: 'permissions', icon: '🔒', label: 'Permisos' },
+      { key: 'gym',         icon: '🏋️', label: 'Gimnasio' },
       { key: 'ai',      icon: '🤖', label: 'IA / Modelos' },
       { key: 'garmin',  icon: '⌚', label: 'Garmin' },
       { key: 'ble',     icon: '♥',  label: 'Pulsera BLE' },
@@ -206,6 +208,11 @@ function appComponent() {
     syncing: false,
     manualBurn: null,
     weightInput: null,
+    weightHistory: [],
+    weightHistoryOpen: false,
+    weightEditing: null, // { id, weight_kg, measured_at }
+    exerciseImages: null, // { url_template, exercises: { key: { id } } } — lazy
+    exerciseImagesLoading: false,
     textInput: '',
     cam: { state: 'idle', busy: false, error: '', preview: null, analyzing: false, saving: false, result: null, _stream: null },
     coach: {
@@ -229,6 +236,11 @@ function appComponent() {
       calMonth: new Date().toISOString().slice(0, 7),
       calendarLabel: '',
       calendarCells: [],
+      // Estado muscular calculado en backend (array de { muscle, label, building_score, opportunity_score, ... })
+      muscleState: [],
+      muscleStateLoading: false,
+      // Modo de visualización: 'opportunity' (qué entrenar ya) | 'building' (construyendo/perdiendo)
+      muscleViewMode: 'opportunity',
       // Hoy toca
       todayDayKey: '',
       todayDayName: '',
@@ -381,12 +393,47 @@ function appComponent() {
       },
       lastSegment: null,
       lastRanking: [],
-      // Ghost en vivo (lightweight: detección de entrada y comparación con PR)
-      activeSeg: null,         // { id, name, start_lat, start_lng, end_lat, end_lng, pr_time_sec, _startMs }
+      // ── Ghost mode v103 ──
+      // Distinguimos:
+      //   nearbySegments → segmentos con start a <1km del usuario (para mapa, no selector)
+      //   insideSegments → segmentos en los que el usuario está DENTRO (start visitado,
+      //                    end no alcanzado). Pueden ser varios simultáneos. Pueblan el selector.
+      //   approachSeg    → el más cercano de nearby que aún no es inside (alerta de aproximación)
+      //   activeSeg      → el segmento actualmente seleccionado en el panel (mirror de insideSegments[selectedSegId])
+      activeSeg: null,
+      approachSeg: null,
+      approachDistM: null,
+      nearbySegments: [],
+      insideSegments: [],      // [{ id, name, distance_m, start_lat, ..., _enteredMs }]
+      selectedSegId: null,
+      segGhost: null,          // { segment, attempts, pr_polyline } cacheado por selectedSegId
       ghostElapsedFmt: '',
-      ghostDeltaSec: null,     // segundos vs ritmo PR (negativo = mejor que PR)
+      ghostDeltaSec: null,
+      ghostDistInSeg: 0,
+      ghostBlinkOn: false,
+      ghostMapVisible: false, // mapa oculto por defecto, se muestra con botón
     },
-    camTab: 'capture',
+    camTab: 'capture', // 'capture' | 'coach' | 'evaluation'
+    nutDetailsOpen: false, // expande la lista de comidas dentro del card "Hoy"
+    coachInline: { result: '', html: '', loading: false, error: '' },
+    // Refinamiento inline de una comida: { id, text, eaten_at, saving, error }
+    mealEdit: null,
+    mealEditMicHandle: null,
+    // Readiness para arrancar ruta: { computed_at, muscle, nutrition, weather }
+    cycReadiness: null,
+    cycReadinessLoading: false,
+    cycReadinessError: '',
+    // Permisos: estado consultado vía navigator.permissions / probes ligeros
+    permsState: {
+      gps: 'unknown',       // unknown | granted | prompt | denied | unsupported
+      cam: 'unknown',
+      mic: 'unknown',
+      notif: 'unknown',
+      ble: 'unknown',
+      wakeLock: 'unknown',
+      push: 'unknown',
+    },
+    permsChecking: false,
     expandedMeal: null,
     garmin: { email: '', password: '' },
     gymEquip: {
@@ -401,6 +448,7 @@ function appComponent() {
         registerSW().catch(() => {});
         if (!getToken()) setToken(PRECONFIG_TOKEN);
         try { await api.health(); } catch {}
+        this.loadExerciseImages().catch(() => {});
         await this.loadAll();
         this.loaded = true;
         // Tick global cada segundo. Lo usan los getters reactivos de tiempo
@@ -891,9 +939,27 @@ function appComponent() {
       try {
         const r = await api.stats(30);
         this.days = r.days || [];
-        this.targets.calories = r.target_kcal;
-        this.targets.protein_g = r.target_protein_g;
+        // Recalcula targets usando media real de quemado (si hay datos) por encima
+        // de lo que devuelve el servidor (que sólo conoce el formulario BMR).
+        this.computeTargets();
       } catch (e) { console.warn('stats', e); }
+    },
+
+    // Media de kcal quemadas por día sobre días completos con datos (excluye hoy).
+    // Usa los últimos 14 días disponibles, mínimo 3 para considerar fiable.
+    // null si no hay suficientes datos → caemos al cálculo BMR formula.
+    get realAvgBurn() {
+      const days = (this.days || []).slice(0, -1); // excluye HOY (último)
+      const withData = days.filter((d) => (d.kcal_burned || 0) > 0);
+      // Tomamos los últimos 14 días con datos
+      const tail = withData.slice(-14);
+      if (tail.length < 3) return null;
+      const sum = tail.reduce((a, d) => a + d.kcal_burned, 0);
+      return Math.round(sum / tail.length);
+    },
+    get realAvgBurnDays() {
+      const days = (this.days || []).slice(0, -1);
+      return days.filter((d) => (d.kcal_burned || 0) > 0).slice(-14).length;
     },
 
     computeTargets() {
@@ -901,12 +967,103 @@ function appComponent() {
       const h = Number(this.profile.height_cm) || 175;
       const age = Number(this.profile.age) || 30;
       const ppk = Number(this.profile.protein_per_kg) || 2.0;
-      const surplus = (Number(this.profile.surplus_pct) || 15) / 100;
-      const tdee = Math.round((10*w + 6.25*h - 5*age + 5) * 1.55 * (1 + surplus));
+      const pct = (Number(this.profile.surplus_pct) || 15) / 100;
+      const goal = this.profile.goal || 'gain';
+      // TDEE: si tenemos ≥3 días reales con kcal_burned, usamos esa media (refleja
+      // tu actividad real). Si no, fallback a BMR × 1.55 (Mifflin-St Jeor).
+      const realBurn = this.realAvgBurn;
+      const tdee = realBurn != null
+        ? realBurn
+        : Math.round((10 * w + 6.25 * h - 5 * age + 5) * 1.55);
+      const factor = goal === 'lose' ? (1 - pct) : goal === 'maintain' ? 1 : (1 + pct);
+      const target = Math.round(tdee * factor);
       this.targets = {
-        calories: this.profile.target_calories || tdee,
+        calories: this.profile.target_calories || target,
         protein_g: this.profile.target_protein_g || Math.round(w * ppk),
+        _tdee_source: realBurn != null ? 'real' : 'formula',
+        _tdee_value: tdee,
       };
+    },
+    // ¿Cuántos gramos de proteína faltan para llegar al target? Negativo si superado.
+    get proteinDeficit() {
+      const t = this.targets.protein_g || 0;
+      const got = Math.round(this.stats.protein_g || 0);
+      return Math.max(0, t - got);
+    },
+    get proteinPerKgLeft() {
+      const w = Number(this.profile.weight_kg) || 75;
+      if (!w) return null;
+      return Math.round((this.proteinDeficit / w) * 10) / 10;
+    },
+
+    // ──── Goal-aware home card ────
+    get goalKey() { return this.profile.goal || 'gain'; },
+    get goalLabel() {
+      return { gain: 'Ganar masa', lose: 'Perder grasa', maintain: 'Mantener' }[this.goalKey] || 'Ganar masa';
+    },
+    // Mantén goalIcon como string (legacy) por si se usa en algún lugar suelto,
+    // pero la UI principal usa SVGs renderizados directamente en index.html.
+    get goalIcon() {
+      return { gain: '📈', lose: '📉', maintain: '⚖️' }[this.goalKey] || '📈';
+    },
+    // Diferencia ingesta − objetivo. >0 = pasado del target, <0 = faltan.
+    get goalDelta() { return Math.round((this.stats.kcal_in || 0) - (this.targets.calories || 0)); },
+    // Estado: 'on' dentro de ±5% del target, 'low' faltan, 'over' pasado.
+    get goalStatus() {
+      const t = this.targets.calories || 0;
+      if (!t) return 'low';
+      const d = this.goalDelta;
+      const tol = Math.max(80, t * 0.05);
+      if (Math.abs(d) <= tol) return 'on';
+      return d > 0 ? 'over' : 'low';
+    },
+    get goalDeltaSign() {
+      const d = this.goalDelta;
+      return d > 0 ? '+' : (d < 0 ? '−' : '');
+    },
+
+    // Calidad nutricional del día: media ponderada por kcal de health_score (1-5).
+    // null si no hay ninguna comida puntuada.
+    get todayHealthAvg() {
+      const meals = this.realMeals.filter((m) => Number.isFinite(Number(m.health_score)));
+      if (!meals.length) return null;
+      let w = 0, s = 0;
+      for (const m of meals) {
+        const weight = Math.max(1, Number(m.calories) || 1);
+        w += weight;
+        s += weight * Number(m.health_score);
+      }
+      return w > 0 ? s / w : null;
+    },
+    // Posición 0-100% para el marcador en la barra rojo→verde (1=0%, 5=100%).
+    get todayHealthPct() {
+      const v = this.todayHealthAvg;
+      if (v == null) return null;
+      return Math.max(0, Math.min(100, ((v - 1) / 4) * 100));
+    },
+    get todayHealthLabel() {
+      const v = this.todayHealthAvg;
+      if (v == null) return 'Aún sin datos';
+      if (v >= 4.0) return 'Calidad alta';
+      if (v >= 3.0) return 'Calidad media';
+      if (v >= 2.0) return 'Calidad baja';
+      return 'Muy baja';
+    },
+    healthPctForMeal(m) {
+      const hs = Number(m?.health_score);
+      if (!Number.isFinite(hs)) return null;
+      return Math.max(0, Math.min(100, ((hs - 1) / 4) * 100));
+    },
+    // Color sólido para la barra de progreso kcal del día.
+    // El ANCHO indica % kcal sobre objetivo; el COLOR indica calidad media (1-5).
+    // Así una misma barra te dice "cuánto has comido" y "qué tan bien comes".
+    get todayHealthColor() {
+      const v = this.todayHealthAvg;
+      if (v == null) return '#7a8896'; // sin datos → gris neutro
+      if (v >= 4.0) return '#22c55e';  // verde
+      if (v >= 3.0) return '#facc15';  // amarillo
+      if (v >= 2.0) return '#ff8a3d';  // naranja
+      return '#ef4444';                // rojo
     },
     pct(a, b) { if (!a || !b) return 0; return Math.min(100, Math.round((a / b) * 100)); },
     formatSleep(min) { if (!min) return '–'; const h = Math.floor(min / 60); const m = min % 60; return `${h}h${String(m).padStart(2,'0')}`; },
@@ -930,9 +1087,12 @@ function appComponent() {
     formatTime(iso) { if (!iso) return ''; return new Date(iso).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }); },
     mealKcalPct(m) { return Math.min(100, Math.round((m.calories / (this.targets.calories / 3)) * 100)); },
     ratingForMeal(m) {
-      const protRatio = (m.protein_g * 4) / Math.max(1, m.calories);
-      if (protRatio > 0.30) return 'green';
-      if (protRatio > 0.18) return 'yellow';
+      // Criterio: health_score 1-5 puntuado por el LLM por calidad nutricional del alimento.
+      // 4-5 verde · 3 amarillo · 1-2 rojo. Si no hay score, sin color (la UI oculta la barra).
+      const hs = Number(m?.health_score);
+      if (!Number.isFinite(hs)) return '';
+      if (hs >= 4) return 'green';
+      if (hs >= 3) return 'yellow';
       return 'red';
     },
 
@@ -1620,6 +1780,37 @@ function appComponent() {
       const dataUrl = await this._fileToDataUrl(file);
       this.coach.photos.push(dataUrl);
     },
+    // Versión inline del coach (vive dentro de la pestaña "Coach" de Nutrición).
+    // Reusa cam.preview + textInput del formulario compartido y muestra el resultado
+    // en una card debajo del botón. Si no hay foto, manda solo el texto.
+    async askNutritionCoachInline() {
+      const hasPhoto = !!this.cam.preview;
+      const hasText = !!(this.textInput || '').trim();
+      if (!hasPhoto && !hasText) return;
+      this.coachInline.loading = true;
+      this.coachInline.error = '';
+      this.coachInline.result = '';
+      this.coachInline.html = '';
+      try {
+        const r = await api.coachSuggest({
+          images: hasPhoto ? [this.cam.preview] : [],
+          context_text: this.textInput || null,
+        });
+        this.coachInline.result = r.recommendation || '';
+        this.coachInline.html = this._mdToHtml(this.coachInline.result);
+        this.haptic('success');
+      } catch (e) {
+        this.coachInline.error = e.message;
+      } finally {
+        this.coachInline.loading = false;
+      }
+    },
+    resetCoachInline() {
+      this.coachInline.result = '';
+      this.coachInline.html = '';
+      this.coachInline.error = '';
+      this._resetCaptureUI();
+    },
     async askNutritionCoach() {
       if (!this.coach.photos.length) return;
       this._stopCoachStream();
@@ -1698,6 +1889,104 @@ function appComponent() {
 
     async deleteMeal(id) { await api.deleteMeal(id); await this.loadToday(); },
 
+    // ── Refinamiento inline de una comida ──
+    // Abre el formulario debajo de la comida con un textarea + mic + datetime.
+    openMealEdit(m) {
+      // Si ya hay otro abierto, ciérralo primero (limpia mic)
+      if (this.mealEdit?.id && this.mealEdit.id !== m.id) this.closeMealEdit();
+      // datetime-local quiere formato YYYY-MM-DDTHH:MM (sin segs ni TZ)
+      const d = new Date(m.eaten_at);
+      const pad = (n) => String(n).padStart(2, '0');
+      const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      this.mealEdit = {
+        id: m.id,
+        text: '',
+        eaten_at: local,
+        original_eaten_at: local,
+        saving: false,
+        recording: false,
+        error: '',
+      };
+    },
+    closeMealEdit() {
+      this._stopMealEditMic();
+      this.mealEdit = null;
+    },
+    async submitMealEdit() {
+      const e = this.mealEdit;
+      if (!e?.id) return;
+      this._stopMealEditMic();
+      const text = (e.text || '').trim();
+      const changedTime = e.eaten_at && e.eaten_at !== e.original_eaten_at;
+      if (!text && !changedTime) { this.closeMealEdit(); return; }
+      e.saving = true; e.error = '';
+      try {
+        // datetime-local "YYYY-MM-DDTHH:MM" → SQLite "YYYY-MM-DD HH:MM:00" (local clock,
+        // que es como el LLM y el resto del código interpretan eaten_at en este proyecto)
+        const eaten_at = changedTime ? e.eaten_at.replace('T', ' ') + ':00' : undefined;
+        await api.refineMeal(e.id, { text: text || undefined, eaten_at });
+        // Marca la fila como pending localmente; el polling refrescará los macros
+        const m = (this.todayMeals || []).find((x) => x.id === e.id);
+        if (m && text) { m.status = 'pending'; m.description = '⏳ Reanalizando…'; }
+        this.toast(text ? 'Reanalizando comida…' : 'Hora actualizada');
+        this.closeMealEdit();
+        if (text) this._startMealPolling();
+        else await this.loadToday();
+      } catch (err) {
+        e.error = err.message;
+      } finally {
+        if (this.mealEdit) this.mealEdit.saving = false;
+      }
+    },
+    // Dictado de voz dirigido al textarea de edición de comida (independiente del de capture)
+    toggleMealEditMic() {
+      if (!this.mealEdit) return;
+      if (this.mealEdit.recording) { this._stopMealEditMic(); return; }
+      this._startMealEditMic();
+    },
+    _startMealEditMic() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR || !this.mealEdit) return;
+      const r = new SR();
+      r.lang = 'es-ES';
+      r.interimResults = true;
+      r.continuous = true;
+      r.maxAlternatives = 1;
+      let base = this.mealEdit.text || '';
+      r.onresult = (e) => {
+        let interim = '', finalChunk = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const t = e.results[i][0].transcript;
+          if (e.results[i].isFinal) finalChunk += t + ' '; else interim += t;
+        }
+        if (finalChunk) base = (base + ' ' + finalChunk).trim();
+        if (this.mealEdit) this.mealEdit.text = (base + ' ' + interim).trim();
+      };
+      r.onerror = (e) => {
+        if (e.error === 'no-speech' || e.error === 'aborted') return;
+        if (this.mealEdit) this.mealEdit.error = 'Audio: ' + (e.error || 'error');
+      };
+      r.onend = () => {
+        // Auto-reinicio si el usuario no lo detuvo
+        if (this.mealEdit?.recording && this.mealEditMicHandle === r) {
+          try { r.start(); } catch {}
+        }
+      };
+      try { r.start(); } catch (e) { this.mealEdit.error = e.message; return; }
+      this.mealEditMicHandle = r;
+      this.mealEdit.recording = true;
+    },
+    _stopMealEditMic() {
+      const r = this.mealEditMicHandle;
+      if (r) {
+        try { r.onresult = null; r.onend = null; r.onerror = null; } catch {}
+        try { r.abort(); } catch {}
+        try { r.stop(); } catch {}
+      }
+      this.mealEditMicHandle = null;
+      if (this.mealEdit) this.mealEdit.recording = false;
+    },
+
     async saveBurn() {
       try {
         const today = new Date().toISOString().slice(0, 10);
@@ -1708,14 +1997,60 @@ function appComponent() {
     },
 
     // --- Peso ---
+    // Parser tolerante: acepta "75,8" (es-ES) o "75.8". Devuelve number o null.
+    parseDecimal(v) {
+      if (v == null) return null;
+      const s = String(v).trim().replace(',', '.');
+      if (!s) return null;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : null;
+    },
     async saveWeight() {
-      if (!this.weightInput) return;
+      const w = this.parseDecimal(this.weightInput);
+      if (!w || w <= 0) { this.toast?.('Peso inválido'); return; }
       try {
-        await api.addBody({ weight_kg: this.weightInput });
-        this.weightInput = null;
-        await this.loadStats();
-        await this.loadProfile();
+        await api.addBody({ weight_kg: w });
+        this.weightInput = '';
+        await Promise.all([this.loadStats(), this.loadProfile(), this.loadWeightHistory()]);
       } catch (e) { alert(e.message); }
+    },
+    async loadWeightHistory() {
+      try {
+        const rows = await api.listBody();
+        this.weightHistory = (rows || []).filter((r) => r.weight_kg != null);
+      } catch (e) { /* silencioso */ }
+    },
+    toggleWeightHistory() {
+      this.weightHistoryOpen = !this.weightHistoryOpen;
+      if (this.weightHistoryOpen && !this.weightHistory.length) this.loadWeightHistory();
+    },
+    startEditWeight(row) {
+      this.weightEditing = {
+        id: row.id,
+        weight_kg: row.weight_kg,
+        measured_at: row.measured_at ? row.measured_at.slice(0, 16).replace(' ', 'T') : '',
+      };
+    },
+    cancelEditWeight() { this.weightEditing = null; },
+    async saveEditWeight() {
+      const e = this.weightEditing;
+      if (!e || !e.id) return;
+      const w = this.parseDecimal(e.weight_kg);
+      if (!w || w <= 0) { alert('Peso inválido'); return; }
+      try {
+        const patch = { weight_kg: w };
+        if (e.measured_at) patch.measured_at = e.measured_at.replace('T', ' ') + ':00';
+        await api.editBody(e.id, patch);
+        this.weightEditing = null;
+        await Promise.all([this.loadStats(), this.loadProfile(), this.loadWeightHistory()]);
+      } catch (err) { alert(err.message); }
+    },
+    async deleteWeightRow(row) {
+      if (!confirm(`¿Eliminar registro de ${row.weight_kg}kg del ${new Date(row.measured_at).toLocaleDateString('es-ES')}?`)) return;
+      try {
+        await api.deleteBody(row.id);
+        await Promise.all([this.loadStats(), this.loadProfile(), this.loadWeightHistory()]);
+      } catch (err) { alert(err.message); }
     },
     get lastWeight() {
       const withW = this.days.filter((d) => d.weight_kg != null);
@@ -1759,16 +2094,18 @@ function appComponent() {
       </svg>`;
     },
     // Superávit por día (kcal_in - kcal_burned). Si no hay gasto: usar target.
+    // hasMain: solo contamos el día si tiene registradas comida + cena (si no, sería engañoso)
     get daySurplusList() {
       return this.days.map((d) => {
         const ref = d.kcal_burned > 0 ? d.kcal_burned : d.kcal_target;
         const surplus = (d.kcal_in || 0) - ref;
         const real = d.kcal_burned > 0;
-        return { date: d.date, surplus, real, kcal_in: d.kcal_in, ref };
+        const hasMain = d.has_main_meals !== false && (d.has_main_meals === true || (d.lunch_count > 0 && d.dinner_count > 0));
+        return { date: d.date, surplus, real, kcal_in: d.kcal_in, ref, hasMain };
       });
     },
     get surplusAvg7d() {
-      const real = this.daySurplusList.filter((d) => d.real && d.kcal_in > 0).slice(-7);
+      const real = this.daySurplusList.filter((d) => d.real && d.hasMain && d.kcal_in > 0).slice(-7);
       if (!real.length) return null;
       return real.reduce((a, d) => a + d.surplus, 0) / real.length;
     },
@@ -1782,7 +2119,8 @@ function appComponent() {
       const yScale = (H / 2 - PAD) / max;
       const barW = Math.max(2, ((W - 2 * PAD) / days.length) * 0.7);
       const bars = days.map((d, i) => {
-        if (!d.kcal_in) {
+        // Sin comida registrada o sin las dos principales (comida+cena) → barra neutra (día incompleto, no engañar)
+        if (!d.kcal_in || !d.hasMain) {
           return `<rect x="${(xFor(i) - barW / 2).toFixed(1)}" y="${yMid - 1}" width="${barW.toFixed(1)}" height="2" fill="#2a313b"/>`;
         }
         const h = Math.abs(d.surplus * yScale);
@@ -1797,7 +2135,9 @@ function appComponent() {
     get trafficStripHtml() {
       return this.days.map((d) => {
         const cls = d.rating || 'gray';
-        const tip = `${new Date(d.date).toLocaleDateString('es-ES')}\n${d.kcal_in} kcal / ${d.kcal_target}\nP: ${d.protein_g}g`;
+        const incomplete = d.kcal_in > 0 && d.has_main_meals === false;
+        const suffix = incomplete ? '\n(incompleto: falta comida o cena)' : '';
+        const tip = `${new Date(d.date).toLocaleDateString('es-ES')}\n${d.kcal_in} kcal / ${d.kcal_target}\nP: ${d.protein_g}g${suffix}`;
         return `<span class="day ${cls}" title="${tip}"></span>`;
       }).join('');
     },
@@ -1866,6 +2206,7 @@ function appComponent() {
         }
         // Aunque el JSON falle, mostrar el calendario (mejor que vista en blanco)
         this._refreshCalendar();
+        this.loadMuscleState().catch(() => {});
         if (this.gym.programJson) this._computeNext();
         this.gym.subview = 'calendar';
       } catch (e) {
@@ -2206,6 +2547,76 @@ function appComponent() {
       } catch (e) { alert('No se pudo borrar: ' + (e?.message || e)); }
     },
 
+    // Estado muscular: carga on-demand. Cachea 1h en memoria (no localStorage,
+    // queremos que refleje el último entreno tras terminarlo).
+    async loadMuscleState({ force = false } = {}) {
+      const fresh = this.gym._muscleStateAt && (Date.now() - this.gym._muscleStateAt) < 3600000;
+      if (!force && fresh && this.gym.muscleState?.length) return;
+      this.gym.muscleStateLoading = true;
+      try {
+        const r = await api.gymMuscleState();
+        this.gym.muscleState = r.muscles || [];
+        this.gym._muscleStateAt = Date.now();
+      } catch (e) { console.warn('muscleState', e); }
+      finally { this.gym.muscleStateLoading = false; }
+    },
+
+    // Helpers de presentación
+    // Selección de score según modo
+    muscleScoreFor(m) {
+      if (!m) return 0;
+      return this.muscleViewMode === 'opportunity'
+        ? (m.opportunity_score ?? 0)
+        : (m.building_score ?? m.score ?? 0);
+    },
+    muscleStateFor(m) {
+      if (!m) return '';
+      return this.muscleViewMode === 'opportunity'
+        ? (m.opportunity_state || '')
+        : (m.building_state || m.state || '');
+    },
+    // Color por score, depende del modo (semánticas opuestas).
+    muscleScoreColor(score) {
+      if (this.muscleViewMode === 'opportunity') {
+        // En "oportunidad": alto = urgente (rojo) · 0 = óptimo (verde) · negativo = fatigado (gris/azul)
+        if (score >= 5) return '#ef4444';     // crítico
+        if (score >= 4) return '#ff5e5e';     // urgente
+        if (score >= 3) return '#ff8a3d';     // naranja
+        if (score >= 1) return '#facc15';     // amarillo (cerrándose)
+        if (score === 0) return '#22c55e';    // ÓPTIMO
+        if (score >= -3) return '#7a8896';    // recuperando (gris)
+        return '#3b6da3';                     // fatigado (azul atenuado)
+      }
+      // Modo "construcción": alto = verde · 0 = gris · bajo = rojo
+      if (score >= 3) return '#22c55e';
+      if (score >= 1) return '#84cc16';
+      if (score === 0) return '#7a8896';
+      if (score >= -2) return '#facc15';
+      if (score >= -3) return '#ff8a3d';
+      return '#ef4444';
+    },
+    // Etiqueta corta del estado (para tooltips)
+    muscleStateLabel(state) {
+      return {
+        // building
+        construyendo: 'Construyendo',
+        creciendo: 'Creciendo',
+        tocado: 'Tocado',
+        standby: 'Standby',
+        cayendo: 'Cayendo',
+        perdiendo: 'Perdiendo',
+        // opportunity
+        fatigado: 'Fatigado',
+        recuperando: 'Recuperando',
+        optimo: 'Óptimo · entrena',
+        'ventana-cerrando': 'Ventana cerrándose',
+        'entrenar-pronto': 'Entrena pronto',
+        urgente: 'Urgente',
+        critico: 'Crítico · entrena ya',
+        'sin-datos': 'Sin datos',
+      }[state] || state;
+    },
+
     async _refreshCalendar() {
       const [gymRes, cycRes] = await Promise.all([
         api.gymCalendar(this.gym.calMonth).catch((e) => { console.warn('gymCal', e); return { sessions: [] }; }),
@@ -2342,6 +2753,24 @@ function appComponent() {
 
     blockEmoji(type) {
       return { stretch: '🧘', cardio: '🚴', transition: '↔', exercise: '💪' }[type] || '•';
+    },
+    async loadExerciseImages() {
+      if (this.exerciseImages || this.exerciseImagesLoading) return;
+      this.exerciseImagesLoading = true;
+      try {
+        const res = await fetch('/data/exercise-images.json', { cache: 'force-cache' });
+        if (res.ok) this.exerciseImages = await res.json();
+      } catch { /* silencioso */ }
+      finally { this.exerciseImagesLoading = false; }
+    },
+    exerciseImage(key) {
+      if (!key) return '';
+      const data = this.exerciseImages;
+      if (!data) { this.loadExerciseImages(); return ''; }
+      const entry = data.exercises?.[key];
+      if (!entry?.id) return '';
+      const tpl = data._meta?.url_template || 'https://cdn.jsdelivr.net/gh/yuhonas/free-exercise-db@main/exercises/{id}/images/0.jpg';
+      return tpl.replace('{id}', entry.id);
     },
     previewMeta(b) {
       if (b.type === 'exercise') {
@@ -2878,6 +3307,7 @@ function appComponent() {
       this._stopElapsed();
       this._stopWakeLock();
       await this.loadGym();
+      this.loadMuscleState({ force: true }).catch(() => {});
       this._silentRefreshPlan();
     },
 
@@ -2904,6 +3334,7 @@ function appComponent() {
         this.toast('Entreno guardado');
       } catch (e) { return alert('No se pudo finalizar: ' + e.message); }
       await this.loadGym();
+      this.loadMuscleState({ force: true }).catch(() => {});
       this._silentRefreshPlan();
     },
 
@@ -2942,9 +3373,174 @@ function appComponent() {
         }
       } catch (e) { console.warn('cyc active', e); }
       this.cyc.sub = 'menu';
+      // Carga readiness para el panel de arranque (3 semáforos), respetando caché 30 min
+      this.loadCyclingReadiness().catch(() => {});
+    },
+
+    // ── Panel de permisos en Ajustes ──
+    // Consulta el estado de cada permiso sin disparar prompts.
+    async refreshPermissions() {
+      this.permsChecking = true;
+      const queryOne = async (name, fallbackKey) => {
+        try {
+          if (navigator.permissions?.query) {
+            const r = await navigator.permissions.query({ name });
+            return r.state; // 'granted' | 'prompt' | 'denied'
+          }
+        } catch { /* algunos browsers throwean si el name no es soportado */ }
+        return fallbackKey || 'unknown';
+      };
+      // Geo, cam, mic, notif → Permissions API cuando esté disponible
+      this.permsState.gps = await queryOne('geolocation', navigator.geolocation ? 'prompt' : 'unsupported');
+      this.permsState.cam = await queryOne('camera', navigator.mediaDevices?.getUserMedia ? 'prompt' : 'unsupported');
+      this.permsState.mic = await queryOne('microphone', (window.SpeechRecognition || window.webkitSpeechRecognition || navigator.mediaDevices?.getUserMedia) ? 'prompt' : 'unsupported');
+      // Notificaciones: API propia
+      if ('Notification' in window) {
+        const p = Notification.permission;
+        this.permsState.notif = p === 'default' ? 'prompt' : p;
+      } else {
+        this.permsState.notif = 'unsupported';
+      }
+      // BLE: solo detectamos soporte (Web Bluetooth requiere gesto y no expone estado)
+      this.permsState.ble = (navigator.bluetooth?.getAvailability ? 'prompt' : 'unsupported');
+      // Wake Lock: detección de soporte
+      this.permsState.wakeLock = ('wakeLock' in navigator) ? 'granted' : 'unsupported';
+      // Push: si hay subscription en localStorage o profile
+      this.permsState.push = this.profile?.push_subscription ? 'granted' : (this.permsState.notif === 'granted' ? 'prompt' : this.permsState.notif);
+      this.permsChecking = false;
+    },
+    // Dispara la petición concreta (debe llamarse desde un user gesture).
+    async requestPermission(kind) {
+      if (kind === 'gps') {
+        await new Promise((resolve) => {
+          navigator.geolocation?.getCurrentPosition(
+            () => resolve(),
+            () => resolve(),
+            { timeout: 8000, enableHighAccuracy: false },
+          );
+        });
+      } else if (kind === 'cam') {
+        try {
+          const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          s.getTracks().forEach((t) => t.stop());
+        } catch {}
+      } else if (kind === 'mic') {
+        try {
+          const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+          s.getTracks().forEach((t) => t.stop());
+        } catch {}
+      } else if (kind === 'notif') {
+        try {
+          if ('Notification' in window) await Notification.requestPermission();
+        } catch {}
+      } else if (kind === 'ble') {
+        try {
+          await bleHr.connect?.();
+        } catch {}
+      }
+      await this.refreshPermissions();
+    },
+    permLevel(s) {
+      if (s === 'granted') return 'green';
+      if (s === 'prompt') return 'yellow';
+      if (s === 'denied') return 'red';
+      return 'gray';
+    },
+    permStateLabel(s) {
+      return { granted: 'Concedido', prompt: 'Pendiente', denied: 'Denegado', unsupported: 'No soportado', unknown: '—' }[s] || s;
+    },
+
+    // ── Readiness para arrancar ruta ──
+    // Caché de 30 min en localStorage; sólo llama al servidor si la caché es vieja.
+    async loadCyclingReadiness({ force = false } = {}) {
+      const KEY = 'cyc.readiness.v2';
+      const TTL_MS = 30 * 60 * 1000;
+      if (!force) {
+        try {
+          const raw = localStorage.getItem(KEY);
+          if (raw) {
+            const cached = JSON.parse(raw);
+            const age = Date.now() - new Date(cached.computed_at).getTime();
+            if (age < TTL_MS) {
+              this.cycReadiness = cached;
+              return;
+            }
+          }
+        } catch {}
+      }
+      this.cycReadinessLoading = true;
+      this.cycReadinessError = '';
+      // Intenta geolocalización SÓLO si el permiso ya está concedido — no queremos
+      // disparar un prompt nativo al usuario solo por ver la readiness. Si no hay
+      // permiso o el browser no soporta Permissions API, dejamos que el backend
+      // use la ubicación de la última sesión como fallback.
+      let coords = {};
+      let gpsGranted = false;
+      try {
+        if (navigator.permissions?.query) {
+          const r = await navigator.permissions.query({ name: 'geolocation' });
+          gpsGranted = r.state === 'granted';
+        }
+      } catch {}
+      if (gpsGranted && navigator.geolocation) {
+        coords = await new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+            () => resolve({}),
+            { enableHighAccuracy: false, maximumAge: 600000, timeout: 4000 },
+          );
+        });
+      }
+      try {
+        const r = await cyclingApi.readiness(coords);
+        this.cycReadiness = r;
+        try { localStorage.setItem(KEY, JSON.stringify(r)); } catch {}
+      } catch (e) {
+        this.cycReadinessError = e.message;
+      } finally {
+        this.cycReadinessLoading = false;
+      }
+    },
+
+    // Verifica que el GPS está disponible Y concedido. Si está pendiente, dispara
+    // el prompt nativo. Si está denegado, muestra instrucciones. Devuelve bool.
+    async _ensureGps() {
+      if (!navigator.geolocation) {
+        alert('Tu navegador no soporta geolocalización. No se puede registrar la ruta.');
+        return false;
+      }
+      // Consulta estado real (si el browser soporta Permissions API)
+      let state = 'prompt';
+      try {
+        if (navigator.permissions?.query) {
+          const r = await navigator.permissions.query({ name: 'geolocation' });
+          state = r.state;
+        }
+      } catch {}
+      if (state === 'denied') {
+        alert('GPS denegado. Ve a Ajustes del sistema → Safari → Ubicación y activa "Permitir" para esta web. Sin GPS no podemos registrar la ruta.');
+        return false;
+      }
+      // Probe rápido para forzar el prompt si está 'prompt' y verificar que llega señal
+      const ok = await new Promise((resolve) => {
+        const t = setTimeout(() => resolve(false), 10000);
+        navigator.geolocation.getCurrentPosition(
+          () => { clearTimeout(t); resolve(true); },
+          (err) => { clearTimeout(t); resolve(err.code !== 1); /* 1 = denied */ },
+          { enableHighAccuracy: true, timeout: 9000, maximumAge: 60000 },
+        );
+      });
+      if (!ok) {
+        alert('No se pudo obtener señal GPS. Sal a un sitio abierto y prueba de nuevo. Si el navegador no te ha pedido permiso, revisa Ajustes → Permisos en la app.');
+        return false;
+      }
+      return true;
     },
 
     async cyclingStart() {
+      // Pre-flight: garantizar GPS antes de arrancar. Sin GPS, una ruta es inútil.
+      const gpsOK = await this._ensureGps();
+      if (!gpsOK) return;
       try {
         const session = await cyclingApi.start({
           hr_zone_min: this.cyc.hrZoneMin,
@@ -2972,6 +3568,17 @@ function appComponent() {
         this.cyc.reconstructing = false;
         this.cyc.reconstructMsg = '';
         this.cyc.activeSeg = null;
+        this.cyc.approachSeg = null;
+        this.cyc.approachDistM = null;
+        this.cyc.nearbySegments = [];
+        this.cyc.insideSegments = [];
+        this.cyc.selectedSegId = null;
+        this.cyc.segGhost = null;
+        this.cyc.ghostElapsedFmt = '';
+        this.cyc.ghostDeltaSec = null;
+        this.cyc.ghostDistInSeg = 0;
+        this.cyc.ghostBlinkOn = false;
+        this.cyc.ghostMapVisible = false;
         this.cyc.sub = 'rodar';
         this.cyc.ridePane = 'control';
 
@@ -3064,8 +3671,19 @@ function appComponent() {
       });
     },
 
+    // Termina la ruta. Pregunta primero qué quiere hacer el usuario:
+    // - Guardar: cierra la sesión normalmente + post-producción de segmentos
+    // - Descartar: pide doble confirmación y borra la sesión + trackpoints + attempts
+    // - Cancelar: vuelve a la sesión activa
     async cyclingStop() {
-      if (!confirm('¿Terminar ruta y guardar?')) return;
+      const choice = await this._endRoutePrompt();
+      if (choice === 'cancel') return;
+      if (choice === 'discard') {
+        if (!confirm('¿SEGURO que quieres descartar esta ruta? Se borrará el registro y no podrás recuperarlo.')) return;
+        await this._cyclingDiscardAndExit();
+        return;
+      }
+      // choice === 'save'
       this._stopCyclingPolling();
       this._stopGpsTracking();
       this._stopCyclingElapsed();
@@ -3103,6 +3721,39 @@ function appComponent() {
       this.cyc.sessionId = null;
       this.cyc.active = null;
       await this.loadCyclingHistory();
+    },
+
+    // Prompt nativo de 3 opciones — usa un confirm encadenado para mantenerlo
+    // simple/cross-browser. El primer confirm decide guardar; cancel ofrece descartar.
+    _endRoutePrompt() {
+      // Si confirm() devuelve true → guardar, false → preguntar si descartar
+      if (confirm('¿Terminar ruta y guardar?\n\nOK = Guardar  ·  Cancelar = más opciones')) {
+        return Promise.resolve('save');
+      }
+      if (confirm('¿Quieres DESCARTAR esta ruta?\n\nOK = Descartar (se borrará)  ·  Cancelar = seguir rodando')) {
+        return Promise.resolve('discard');
+      }
+      return Promise.resolve('cancel');
+    },
+
+    async _cyclingDiscardAndExit() {
+      const sid = this.cyc.sessionId;
+      this._stopCyclingPolling();
+      this._stopGpsTracking();
+      this._stopCyclingElapsed();
+      this._stopWakeLock();
+      try {
+        // Cerramos primero para evitar dejar sesión active en BD
+        await cyclingApi.end(sid, { duration_sec: this.cyc.elapsedSec || 0, distance_km: this.cyc.distance || 0 }).catch(() => {});
+        await cyclingApi.deleteSession(sid);
+        this.toast('🗑 Ruta descartada');
+        this.haptic('warning');
+      } catch (e) { alert('Error descartando: ' + e.message); }
+      this.cyc.sub = 'menu';
+      this.cyc.sessionId = null;
+      this.cyc.active = null;
+      this._destroyCyclingMap();
+      await this.loadCyclingHistory().catch(() => {});
     },
 
     _startCyclingElapsed() {
@@ -3260,6 +3911,7 @@ function appComponent() {
           if (!this.cyc.paused) this._tickGhost(lat, lng);
           // Update mapa si está en pantalla
           this._updateCyclingMap(lat, lng);
+          this._updateGhostMap();
           // Persistir cada 5s: SIEMPRE local primero, luego remoto best-effort
           const now = Date.now();
           if (!this.cyc._lastSavedMs || now - this.cyc._lastSavedMs > 5000) {
@@ -3396,6 +4048,169 @@ function appComponent() {
     },
     _destroyCyclingMap() {
       if (this.cyc._map) { try { this.cyc._map.remove(); } catch {} this.cyc._map = null; this.cyc._polyline = null; this.cyc._marker = null; }
+      if (this.cyc._ghostMap) { try { this.cyc._ghostMap.remove(); } catch {} this.cyc._ghostMap = null; this.cyc._ghostLayers = null; }
+      if (this.cyc._blinkHandle) { clearInterval(this.cyc._blinkHandle); this.cyc._blinkHandle = null; }
+    },
+
+    // ── Mapa del panel GHOST ──
+    // Independiente del mapa "ride/map" para no pelear por el mismo nodo DOM.
+    _initGhostMap() {
+      if (!window.L) {
+        // Reusa el init del cycling map para inyectar leaflet, luego reintenta
+        this._initCyclingMap();
+        setTimeout(() => this._initGhostMap(), 500);
+        return;
+      }
+      const el = document.getElementById('ghostMap');
+      if (!el) return;
+      if (this.cyc._ghostMap) {
+        setTimeout(() => { try { this.cyc._ghostMap.invalidateSize(); } catch {} }, 100);
+        this._updateGhostMap();
+        return;
+      }
+      const center = this.cyc.lastLat ? [this.cyc.lastLat, this.cyc.lastLng] : [40.4168, -3.7038];
+      this.cyc._ghostMap = window.L.map(el, { zoomControl: false, attributionControl: false }).setView(center, 16);
+      window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(this.cyc._ghostMap);
+      this.cyc._ghostLayers = { segLine: null, segStart: null, segEnd: null, user: null, rivals: [] };
+      setTimeout(() => { try { this.cyc._ghostMap.invalidateSize(); } catch {} }, 100);
+      this._updateGhostMap();
+    },
+
+    _updateGhostMap() {
+      const m = this.cyc._ghostMap;
+      if (!m || !window.L) return;
+      const layers = this.cyc._ghostLayers || (this.cyc._ghostLayers = {
+        nearbyLines: [], segLine: null, segStart: null, segEnd: null,
+        user: null, rivals: [],
+      });
+
+      const clear = (k) => { if (layers[k]) { try { m.removeLayer(layers[k]); } catch {} layers[k] = null; } };
+      const clearArr = (k) => { for (const l of layers[k] || []) { try { m.removeLayer(l); } catch {} } layers[k] = []; };
+
+      const fitPoints = [];
+
+      // 1) Nearby segments (faded) — trazado real si lo tenemos, si no fallback a start-end
+      clearArr('nearbyLines');
+      const selectedId = this.cyc.selectedSegId;
+      for (const ns of this.cyc.nearbySegments || []) {
+        if (ns.id === selectedId) continue; // el seleccionado se pinta destacado debajo
+        const pts = this._polylineFor(ns);
+        if (!pts || pts.length < 2) continue;
+        const line = window.L.polyline(pts, { color: '#7a8896', weight: 3, opacity: 0.45, dashArray: '4 3' }).addTo(m);
+        layers.nearbyLines.push(line);
+      }
+
+      // 2) Segmento seleccionado (destacado) usa PR polyline cuando esté disponible
+      const seg = this.ghostSelectedSegment;
+      clear('segLine'); clear('segStart'); clear('segEnd');
+      if (seg && seg.start_lat != null) {
+        const pts = this._polylineFor(seg);
+        if (pts && pts.length >= 2) {
+          const insideThis = !!(this.cyc.insideSegments || []).find((s) => s.id === seg.id);
+          layers.segLine = window.L.polyline(pts, {
+            color: insideThis ? '#ff6b35' : '#6ea8ff',
+            weight: 5,
+            opacity: 0.9,
+          }).addTo(m);
+          fitPoints.push(...pts);
+        }
+        layers.segStart = window.L.circleMarker([seg.start_lat, seg.start_lng],
+          { radius: 7, color: '#fff', fillColor: '#22c55e', fillOpacity: 1, weight: 2 }).addTo(m);
+        layers.segEnd = window.L.circleMarker([seg.end_lat, seg.end_lng],
+          { radius: 7, color: '#fff', fillColor: '#ef4444', fillOpacity: 1, weight: 2 }).addTo(m);
+        if (!fitPoints.length) {
+          fitPoints.push([seg.start_lat, seg.start_lng], [seg.end_lat, seg.end_lng]);
+        }
+      }
+
+      // 3) Usuario
+      if (this.cyc.lastLat != null) {
+        if (!layers.user) {
+          layers.user = window.L.circleMarker([this.cyc.lastLat, this.cyc.lastLng],
+            { radius: 9, color: '#fff', fillColor: '#ff7a45', fillOpacity: 1, weight: 3 }).addTo(m);
+        } else {
+          layers.user.setLatLng([this.cyc.lastLat, this.cyc.lastLng]);
+        }
+        fitPoints.push([this.cyc.lastLat, this.cyc.lastLng]);
+      }
+
+      // 4) Rivales: en el segmento seleccionado, posición proporcional a elapsed/time_sec
+      //    a lo largo de la polyline real (no línea recta).
+      clearArr('rivals');
+      const segPts = layers.segLine ? layers.segLine.getLatLngs() : [];
+      if (this.cyc.activeSeg && seg && segPts.length >= 2) {
+        const elapsed = Math.round((Date.now() - this.cyc.activeSeg._startMs) / 1000);
+        for (const c of this.ghostCompetitors) {
+          const frac = Math.min(1, Math.max(0, elapsed / c.time_sec));
+          const pos = this._interpolateOnPolyline(segPts, frac);
+          if (!pos) continue;
+          const dot = window.L.circleMarker(pos,
+            { radius: 7, color: '#fff', fillColor: c.deltaSec < 0 ? '#22c55e' : '#facc15', fillOpacity: 0.95, weight: 2 }).addTo(m);
+          dot.bindTooltip(c.label, { permanent: false, direction: 'top' });
+          layers.rivals.push(dot);
+          fitPoints.push([pos[0], pos[1]]);
+        }
+      }
+
+      // 5) Auto-fit reactivo: cuando estamos en aproximación o dentro de un segmento
+      //    queremos ver a tú + segmento + rivales. Si solo hay usuario, vista cómoda.
+      if (this.cyc._autoFollow !== false && fitPoints.length >= 2) {
+        try { m.fitBounds(fitPoints, { padding: [40, 40], maxZoom: 17 }); } catch {}
+      } else if (fitPoints.length === 1) {
+        try { m.setView(fitPoints[0], 16); } catch {}
+      }
+    },
+
+    // Devuelve la mejor polyline disponible para un segmento:
+    // 1) pr_polyline del segGhost cacheado si es el seleccionado y existe,
+    // 2) segment.polyline guardada (legacy),
+    // 3) fallback a [start, end] (línea recta).
+    _polylineFor(seg) {
+      if (!seg) return null;
+      // Si es el seleccionado y tenemos pr_polyline cacheada
+      if (this.cyc.segGhost?.segment?.id === seg.id && Array.isArray(this.cyc.segGhost.pr_polyline)) {
+        return this.cyc.segGhost.pr_polyline.map((p) => Array.isArray(p) ? [p[0], p[1]] : [p.lat, p.lng]);
+      }
+      // Si el segmento trae polyline propia
+      if (Array.isArray(seg.polyline) && seg.polyline.length >= 2) {
+        return seg.polyline.map((p) => Array.isArray(p) ? [p[0], p[1]] : [p.lat, p.lng]).filter((p) => p[0] != null);
+      }
+      if (typeof seg.polyline === 'string') {
+        try {
+          const arr = JSON.parse(seg.polyline);
+          if (Array.isArray(arr) && arr.length >= 2) {
+            return arr.map((p) => Array.isArray(p) ? [p[0], p[1]] : [p.lat, p.lng]).filter((p) => p[0] != null);
+          }
+        } catch {}
+      }
+      if (seg.start_lat != null && seg.end_lat != null) {
+        return [[seg.start_lat, seg.start_lng], [seg.end_lat, seg.end_lng]];
+      }
+      return null;
+    },
+
+    // Interpola un punto a lo largo de una polyline en fracción 0..1 del recorrido total.
+    _interpolateOnPolyline(pts, frac) {
+      if (!pts || pts.length < 2) return null;
+      const toArr = (p) => Array.isArray(p) ? p : [p.lat, p.lng];
+      let total = 0;
+      const lens = [];
+      for (let i = 1; i < pts.length; i++) {
+        const a = toArr(pts[i - 1]), b = toArr(pts[i]);
+        const d = haversineKm(a[0], a[1], b[0], b[1]);
+        lens.push(d); total += d;
+      }
+      if (total === 0) return toArr(pts[0]);
+      let target = total * frac;
+      for (let i = 0; i < lens.length; i++) {
+        if (target <= lens[i]) {
+          const a = toArr(pts[i]), b = toArr(pts[i + 1]);
+          const t = lens[i] === 0 ? 0 : target / lens[i];
+          return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        }
+        target -= lens[i];
+      }
+      return toArr(pts[pts.length - 1]);
     },
     _destroyRideDetailMap() {
       if (this._rideMap) { try { this._rideMap.remove(); } catch {} this._rideMap = null; }
@@ -3605,55 +4420,268 @@ function appComponent() {
       } catch (e) { alert('No se pudo borrar: ' + e.message); }
     },
 
-    // Ghost en vivo: comprueba entrada/salida de cualquier segmento conocido.
-    // Lightweight: solo distancia a 2 puntos por segmento. Post-producción al cerrar
-    // procesa los trackpoints completos y registra los attempts oficiales.
+    // Ghost en vivo (v103): detecta aproximación, entrada y salida de MÚLTIPLES
+    // segmentos simultáneamente. El usuario puede estar dentro de varios a la vez
+    // (segmentos solapados). El selector se puebla con todos los activos (insideSegments)
+    // y se desactiva si no estamos en ninguno.
+    //
+    //   nearbySegments → todos con start a <1km del usuario (referencia visual en mapa)
+    //   insideSegments → en los que el usuario ha entrado (visited start y no end)
+    //   approachSeg   → el más cercano de nearby, fuera de inside, a <APPROACH_M del inicio
     _tickGhost(lat, lng) {
-      const segs = this.cyc.segments || [];
+      const segs = (this.cyc.segments || []).filter((s) => s.start_lat != null && s.end_lat != null);
       if (!segs.length) return;
-      const THRESH_M = 35;
-      const active = this.cyc.activeSeg;
-      if (!active) {
-        // Buscar entrada a algún segmento
-        for (const s of segs) {
-          if (s.start_lat == null || s.end_lat == null) continue;
-          const dStart = haversineKm(lat, lng, s.start_lat, s.start_lng) * 1000;
-          if (dStart <= THRESH_M) {
-            this.cyc.activeSeg = {
-              id: s.id, name: s.name,
-              start_lat: s.start_lat, start_lng: s.start_lng,
-              end_lat: s.end_lat, end_lng: s.end_lng,
-              pr_time_sec: s.pr_time_sec || null,
-              distance_m: s.distance_m || null,
-              _startMs: Date.now(),
-            };
-            this.toast('🏁 Segmento: ' + s.name);
-            this.haptic('medium');
-            break;
-          }
-        }
-      } else {
-        // Actualiza elapsed y delta vs PR
-        const elapsed = Math.round((Date.now() - active._startMs) / 1000);
-        this.cyc.ghostElapsedFmt = this.formatSec(elapsed);
-        if (active.pr_time_sec) {
-          this.cyc.ghostDeltaSec = elapsed - active.pr_time_sec;
-        }
-        // ¿Salida cerca de end?
-        const dEnd = haversineKm(lat, lng, active.end_lat, active.end_lng) * 1000;
-        if (dEnd <= THRESH_M) {
-          const t = elapsed;
-          let msg = `🏁 Fin segmento: ${this.formatSec(t)}`;
-          if (active.pr_time_sec) {
-            const d = t - active.pr_time_sec;
-            msg += d < 0 ? ` 🏆 PR (-${this.formatSec(-d)})` : ` (+${this.formatSec(d)})`;
-          }
-          this.toast(msg);
-          this.haptic('success');
-          this.cyc.activeSeg = null;
-          this.cyc.ghostDeltaSec = null;
+
+      const ENTER_M = 35;       // entras a un segmento
+      const EXIT_M = 35;        // sales del segmento (cerca de su end)
+      const APPROACH_M = 150;   // alerta "te aproximas"
+      const NEARBY_M = 1000;    // radio para mostrar en mapa
+
+      // 1) Distancias a start/end de cada segmento
+      const withDist = segs.map((s) => ({
+        seg: s,
+        dStart: haversineKm(lat, lng, s.start_lat, s.start_lng) * 1000,
+        dEnd: haversineKm(lat, lng, s.end_lat, s.end_lng) * 1000,
+      }));
+
+      // 2) Nearby (mostrar en mapa)
+      this.cyc.nearbySegments = withDist
+        .filter((x) => x.dStart <= NEARBY_M)
+        .sort((a, b) => a.dStart - b.dStart)
+        .map((x) => ({ ...x.seg, _distM: Math.round(x.dStart) }));
+
+      // 3) Actualiza insideSegments — añade si dentro de ENTER_M, quita si dentro de EXIT_M del fin
+      const prevInsideIds = new Set(this.cyc.insideSegments.map((s) => s.id));
+      const stillInside = [];
+      const newlyEntered = [];
+      const exited = [];
+
+      // Mantener los que ya están dentro a menos que hayan llegado al fin
+      for (const ins of this.cyc.insideSegments) {
+        const d = withDist.find((x) => x.seg.id === ins.id);
+        if (!d) continue;
+        if (d.dEnd <= EXIT_M) {
+          exited.push({ ...ins, _elapsed: Math.round((Date.now() - ins._enteredMs) / 1000) });
+        } else {
+          stillInside.push(ins);
         }
       }
+
+      // Detectar nuevas entradas
+      for (const x of withDist) {
+        if (prevInsideIds.has(x.seg.id)) continue;
+        if (x.dStart <= ENTER_M) {
+          const entry = {
+            id: x.seg.id, name: x.seg.name,
+            start_lat: x.seg.start_lat, start_lng: x.seg.start_lng,
+            end_lat: x.seg.end_lat, end_lng: x.seg.end_lng,
+            distance_m: x.seg.distance_m || null,
+            pr_time_sec: x.seg.pr_time_sec || null,
+            _enteredMs: Date.now(),
+          };
+          newlyEntered.push(entry);
+          stillInside.push(entry);
+        }
+      }
+
+      this.cyc.insideSegments = stillInside;
+
+      // 4) Notificaciones de entrada/salida
+      for (const e of newlyEntered) {
+        this.toast('🏁 Entras en: ' + e.name);
+        this.haptic('medium');
+        // Si no había nada seleccionado o no estaba dentro, seleccionar este
+        if (!this.cyc.selectedSegId || !stillInside.find((s) => s.id === this.cyc.selectedSegId)) {
+          this.cyc.selectedSegId = e.id;
+          this.loadSegmentGhostData(e.id).catch(() => {});
+        }
+      }
+      for (const ex of exited) {
+        let msg = `🏁 Fin ${ex.name}: ${this.formatSec(ex._elapsed)}`;
+        if (ex.pr_time_sec) {
+          const d = ex._elapsed - ex.pr_time_sec;
+          msg += d < 0 ? ` 🏆 PR (−${this.formatSec(-d)})` : ` (+${this.formatSec(d)})`;
+        }
+        this.toast(msg);
+        this.haptic('success');
+        // Si era el seleccionado, mover a otro inside (si existe)
+        if (this.cyc.selectedSegId === ex.id) {
+          const next = stillInside[0];
+          this.cyc.selectedSegId = next?.id || null;
+          if (next) this.loadSegmentGhostData(next.id).catch(() => {});
+          else this.cyc.segGhost = null;
+        }
+      }
+
+      // 5) Mirror al "activeSeg" (segmento mostrado en panel) - útil para getters legacy
+      const sel = stillInside.find((s) => s.id === this.cyc.selectedSegId);
+      if (sel) {
+        // Actualiza elapsed/delta/dist del seleccionado
+        const elapsed = Math.round((Date.now() - sel._enteredMs) / 1000);
+        const dFromStart = haversineKm(lat, lng, sel.start_lat, sel.start_lng) * 1000;
+        const totalM = sel.distance_m || Math.max(1, dFromStart);
+        this.cyc.activeSeg = { ...sel, _startMs: sel._enteredMs };
+        this.cyc.ghostElapsedFmt = this.formatSec(elapsed);
+        this.cyc.ghostDeltaSec = sel.pr_time_sec ? elapsed - sel.pr_time_sec : null;
+        this.cyc.ghostDistInSeg = Math.min(totalM, dFromStart);
+      } else {
+        this.cyc.activeSeg = null;
+        this.cyc.ghostDeltaSec = null;
+        this.cyc.ghostDistInSeg = 0;
+        this.cyc.ghostElapsedFmt = '';
+      }
+
+      // 6) Aproximación: el más cercano de los nearby que NO está inside, <APPROACH_M
+      const insideIds = new Set(stillInside.map((s) => s.id));
+      const approachCandidates = withDist
+        .filter((x) => !insideIds.has(x.seg.id) && x.dStart <= APPROACH_M)
+        .sort((a, b) => (a.seg.distance_m || 0) - (b.seg.distance_m || 0));
+      const approach = approachCandidates[0] || null;
+      if (approach) {
+        const wasNew = !this.cyc.approachSeg || this.cyc.approachSeg.id !== approach.seg.id;
+        this.cyc.approachSeg = { id: approach.seg.id, name: approach.seg.name, dist_m: Math.round(approach.dStart) };
+        this.cyc.approachDistM = Math.round(approach.dStart);
+        if (wasNew) {
+          this.toast('⚠ Aproximándose: ' + approach.seg.name);
+          this.haptic('light');
+          // Precarga ghost data del que se aproxima para que el mapa lo tenga listo
+          this.loadSegmentGhostData(approach.seg.id).catch(() => {});
+        }
+      } else {
+        this.cyc.approachSeg = null;
+        this.cyc.approachDistM = null;
+      }
+
+      // 7) Blink icono ghost mientras estamos dentro de ≥1 segmento
+      if (stillInside.length && !this.cyc._blinkHandle) {
+        this.cyc._blinkHandle = setInterval(() => { this.cyc.ghostBlinkOn = !this.cyc.ghostBlinkOn; }, 600);
+      } else if (!stillInside.length && this.cyc._blinkHandle) {
+        clearInterval(this.cyc._blinkHandle);
+        this.cyc._blinkHandle = null;
+        this.cyc.ghostBlinkOn = false;
+      }
+    },
+
+    async loadSegmentGhostData(segId) {
+      if (!segId) return;
+      try {
+        const r = await cyclingApi.segmentGhost(segId);
+        this.cyc.segGhost = r;
+        // Refresca mapa para que pinte la polyline real del PR al llegar
+        this._updateGhostMap();
+      } catch (e) { console.warn('segmentGhost', e); }
+    },
+
+    // ── Selector ghost panel ──
+    selectGhostSegment(segId) {
+      this.cyc.selectedSegId = segId;
+      this.loadSegmentGhostData(segId).catch(() => {});
+    },
+    get ghostSelectedSegment() {
+      const id = this.cyc.selectedSegId;
+      if (!id) return null;
+      return (this.cyc.segments || []).find((s) => s.id === id) || null;
+    },
+    // Selector: SÓLO se puebla con segmentos en los que estamos dentro ahora mismo.
+    // Si no hay ninguno, está vacío y se desactiva el selector visualmente.
+    get ghostSelectorOptions() {
+      return (this.cyc.insideSegments || []).map((s) => ({
+        id: s.id,
+        name: s.name,
+        distance_m: s.distance_m,
+      }));
+    },
+    get ghostInsideCount() { return (this.cyc.insideSegments || []).length; },
+    get ghostHasInside() { return this.ghostInsideCount > 0; },
+    // Progreso 0..1 dentro del segmento activo (basado en distancia)
+    get ghostProgressPct() {
+      const a = this.cyc.activeSeg;
+      if (!a || !a.distance_m) return 0;
+      return Math.min(100, Math.max(0, (this.cyc.ghostDistInSeg / a.distance_m) * 100));
+    },
+    // Toggle del mapa del panel ghost (oculto por defecto)
+    toggleGhostMap() {
+      this.cyc.ghostMapVisible = !this.cyc.ghostMapVisible;
+      if (this.cyc.ghostMapVisible) this.$nextTick?.(() => this._initGhostMap());
+    },
+
+    // Posición vertical de YO en el pentagrama (% desde arriba).
+    // - Si soy el primero (todos por detrás) → arriba (15%).
+    // - Si soy el último (todos por delante) → abajo (85%).
+    // - Si estoy en medio del pelotón → 50%.
+    get ghostMyY() {
+      const rivals = this.ghostCompetitors;
+      if (!rivals.length) return 50;
+      const ahead = rivals.filter((r) => r.deltaSec > 0).length;
+      const behind = rivals.filter((r) => r.deltaSec < 0).length;
+      if (behind === 0 && ahead > 0) return 85; // todos delante → soy último
+      if (ahead === 0 && behind > 0) return 15; // todos detrás → soy primero
+      return 50;
+    },
+
+    // Competidores con posición vertical Y (top %) y carril X (lane 0..4).
+    // Ventana ±90s (más generosa que la horizontal para que entren).
+    get ghostCompetitorsVertical() {
+      const myY = this.ghostMyY;
+      const WINDOW_S = 90;
+      // Carriles: 4 columnas a los lados de mi línea central (carriles 0,1,3,4 — el 2 es mío)
+      const LANE_X = [12, 30, 70, 88]; // %
+      return this.ghostCompetitors.map((c, i) => {
+        // delta > 0 → me llevan ventaja → visualmente ARRIBA (top menor)
+        const offset = Math.max(-1, Math.min(1, c.deltaSec / WINDOW_S));
+        const y = Math.max(5, Math.min(95, myY - offset * 40));
+        const laneIdx = (Math.abs(c.id || i) % LANE_X.length);
+        return {
+          ...c,
+          y,
+          x: LANE_X[laneIdx],
+          dir: c.deltaSec > 0 ? 'ahead' : 'behind',
+        };
+      });
+    },
+
+    // El rival inmediatamente por delante (delta>0 más pequeño).
+    // Devuelve null si no hay ninguno delante.
+    get ghostNextAhead() {
+      const ahead = this.ghostCompetitors.filter((c) => c.deltaSec > 0);
+      if (!ahead.length) return null;
+      ahead.sort((a, b) => a.deltaSec - b.deltaSec);
+      return ahead[0];
+    },
+    // El rival inmediatamente por detrás (delta<0 más cercano a 0).
+    get ghostNextBehind() {
+      const behind = this.ghostCompetitors.filter((c) => c.deltaSec < 0);
+      if (!behind.length) return null;
+      behind.sort((a, b) => b.deltaSec - a.deltaSec);
+      return behind[0];
+    },
+
+    // Posiciones de competidores en la línea horizontal (ventana ±60s alrededor del usuario)
+    // Devuelve [{ id, name, deltaSec, pctX }]: pctX = 50 + (deltaSec/60)*50, clamp [0,100]
+    get ghostCompetitors() {
+      const a = this.cyc.activeSeg;
+      const data = this.cyc.segGhost;
+      if (!a || !data?.attempts) return [];
+      const elapsed = Math.round((Date.now() - a._startMs) / 1000);
+      const myProgress = a.distance_m ? this.cyc.ghostDistInSeg / a.distance_m : 0;
+      const WINDOW = 60;
+      return data.attempts.map((att) => {
+        // Donde estaría ese rival en ESTE instante, si recorre el segmento de forma uniforme:
+        // su progreso(t) = elapsed / time_sec. Pero queremos la diferencia DE TIEMPO en mi
+        // progreso actual: ¿en qué segundo de su attempt él estaría en mi progreso?
+        const tAtMyProgress = att.time_sec * myProgress;
+        const deltaSec = elapsed - tAtMyProgress;
+        // deltaSec > 0  → yo voy MÁS LENTO que él en este punto (él me lleva ventaja)
+        // deltaSec < 0  → yo voy MÁS RÁPIDO (le llevo ventaja)
+        const pctX = 50 + Math.max(-1, Math.min(1, deltaSec / WINDOW)) * 50;
+        return {
+          id: att.id,
+          label: att.is_pr ? '🏆 PR' : (att.session_name || 'Ruta ' + att.session_id),
+          deltaSec,
+          pctX,
+          time_sec: att.time_sec,
+        };
+      });
     },
 
     // ── SEGMENTOS ──
@@ -3979,8 +5007,8 @@ window.app = appComponent;
 
 // Versión deployada (incrementar al hacer deploy)
 window.APP_VERSION = {
-  version: 'v96',
-  builtAt: '2026-05-27T20:30:00Z',
+  version: 'v115',
+  builtAt: '2026-05-31T01:00:00Z',
 };
 
 // Directiva Alpine para number count-up: x-num="value"

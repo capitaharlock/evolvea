@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS profile (
   target_fat_g INTEGER,
   surplus_pct REAL DEFAULT 15,
   protein_per_kg REAL DEFAULT 2.0,
+  goal TEXT DEFAULT 'gain',                    -- gain|lose|maintain
+  target_weight_kg REAL,
   -- Coach
   llm_provider TEXT DEFAULT 'openrouter',    -- openrouter|anthropic|openai|deepseek|google
   llm_model TEXT DEFAULT 'anthropic/claude-sonnet-4.6',
@@ -62,6 +64,8 @@ CREATE TABLE IF NOT EXISTS meals (
   fat_g REAL,
   fiber_g REAL,
   raw TEXT,                                    -- JSON respuesta LLM (ingredientes, confianza)
+  health_score INTEGER,                        -- 1-5 (calidad nutricional alimento: 1=ultraprocesado, 5=integral)
+  health_reason TEXT,                          -- breve justificación (≤80 chars)
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS meals_date_idx ON meals (eaten_at DESC);
@@ -259,4 +263,9 @@ CREATE INDEX IF NOT EXISTS idx_cycling_segment_attempt_session ON cycling_segmen
 -- ALTER TABLE meals ADD COLUMN source_text TEXT;
 -- ALTER TABLE meals ADD COLUMN source_image TEXT;
 -- ALTER TABLE meals ADD COLUMN error_msg TEXT;
+-- v97:
+-- ALTER TABLE meals ADD COLUMN health_score INTEGER;
+-- ALTER TABLE meals ADD COLUMN health_reason TEXT;
+-- ALTER TABLE profile ADD COLUMN goal TEXT DEFAULT 'gain';
+-- ALTER TABLE profile ADD COLUMN target_weight_kg REAL;
 CREATE INDEX IF NOT EXISTS idx_meals_eaten ON meals(eaten_at DESC);

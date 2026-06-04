@@ -32,6 +32,8 @@ export const cyclingApi = {
   createSegment: (data) => call('/api/cycling/segments', { method: 'POST', body: JSON.stringify(data) }),
   deleteSegment: (id) => call(`/api/cycling/segments/${id}`, { method: 'DELETE' }),
   segmentAttempts: (id) => call(`/api/cycling/segments/${id}/attempts`),
+  segmentGhost: (id) => call(`/api/cycling/segments/${id}/ghost`),
+  readiness: ({ lat, lng } = {}) => call('/api/cycling/readiness', { method: 'POST', body: JSON.stringify({ lat, lng }) }),
   sessionAttempts: (id) => call(`/api/cycling/session/${id}/attempts`),
   sessionStats: (id) => call(`/api/cycling/session/${id}/stats`),
   sessionSplits: (id, every = 1) => call(`/api/cycling/session/${id}/splits?every=${every}`),

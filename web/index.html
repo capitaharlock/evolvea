@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Evolvea">
-  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=96">
-  <link rel="alternate icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=96">
-  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch.png?v=96">
-  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=96">
-  <link rel="stylesheet" href="/css/app.css?v=96">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=115">
+  <link rel="alternate icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=115">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch.png?v=115">
+  <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=115">
+  <link rel="stylesheet" href="/css/app.css?v=115">
 </head>
 <body x-data="app">
   <!-- Pull-to-refresh indicator -->
@@ -29,7 +29,7 @@
     <section x-show="view === 'onboarding'" class="view onboarding-view" x-cloak>
       <div class="onboard-hero">
         <div class="onboard-logo" aria-hidden="true">
-          <img src="/icons/icon-192.png?v=96" alt="" width="96" height="96">
+          <img src="/icons/icon-192.png?v=115" alt="" width="96" height="96">
         </div>
         <h1 class="onboard-title">Evolvea</h1>
         <p class="onboard-sub muted">
@@ -243,16 +243,64 @@
           </div>
           <div class="col-sub">
             objetivo <span x-text="targets.calories"></span>
+            <span class="muted small" x-show="targets._tdee_source === 'real'"
+                  :title="'Basado en gasto medio real de ' + realAvgBurnDays + ' días con datos'">·real</span>
           </div>
           <div class="bar" style="margin-top:8px"><div class="bar-fill" :style="`width:${pct(stats.kcal_in, targets.calories)}%`"></div></div>
 
           <div class="col-mini">
             <div>
-              <span class="metric-label">Proteína</span>
+              <span class="metric-label">Pro</span>
               <strong><span x-text="Math.round(stats.protein_g)"></span>/<span x-text="targets.protein_g"></span>g</strong>
             </div>
-            <div><span class="metric-label">Carbs</span><strong x-text="Math.round(stats.carbs_g) + 'g'"></strong></div>
-            <div><span class="metric-label">Grasa</span><strong x-text="Math.round(stats.fat_g) + 'g'"></strong></div>
+            <div><span class="metric-label">Car</span><strong x-text="Math.round(stats.carbs_g) + 'g'"></strong></div>
+            <div><span class="metric-label">Gra</span><strong x-text="Math.round(stats.fat_g) + 'g'"></strong></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- META: progreso del día (objetivo kcal + calidad nutricional)
+           Diseño limpio: ícono SVG silueta + label + número/delta encima.
+           Eliminada la frase redundante de abajo: los números y la barra ya lo dicen. -->
+      <div class="card goal-progress" :class="'goal-' + goalStatus" x-show="loaded">
+        <div class="goal-progress-head">
+          <span class="goal-progress-ico" :class="'gi-' + goalKey">
+            <!-- Ganar masa: silueta de mancuerna -->
+            <svg x-show="goalKey === 'gain'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 9v6"/><path d="M6 6v12"/><path d="M9 9h6"/><path d="M9 15h6"/><path d="M18 6v12"/><path d="M21 9v6"/>
+            </svg>
+            <!-- Mantener: balanza -->
+            <svg x-show="goalKey === 'maintain'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v18"/><path d="M5 21h14"/><path d="M5 8l-3 6a4 4 0 0 0 6 0z"/><path d="M19 8l3 6a4 4 0 0 1-6 0z"/><path d="M5 8l7-3 7 3"/>
+            </svg>
+            <!-- Perder grasa: flecha hacia abajo en círculo -->
+            <svg x-show="goalKey === 'lose'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/><path d="M12 7v10"/><path d="M8 13l4 4 4-4"/>
+            </svg>
+          </span>
+          <div class="goal-progress-info">
+            <div class="goal-progress-title" x-text="goalLabel"></div>
+            <div class="muted small">
+              <span x-text="Math.round(stats.kcal_in || 0)"></span> / <span x-text="targets.calories || '—'"></span> kcal
+              <span x-show="goalDelta !== 0">
+                · <span :class="goalStatus === 'on' ? 'positive' : (goalKey === 'gain' ? (goalDelta < 0 ? 'negative' : 'positive') : (goalDelta > 0 ? 'negative' : 'positive'))"
+                       x-text="goalDeltaSign + Math.abs(goalDelta)"></span> kcal
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Barra de calidad nutricional del día: rojo → amarillo → verde.
+             El marcador vertical se mueve según la media ponderada de health_score (1-5). -->
+        <div class="quality-track">
+          <div class="quality-track-head">
+            <span class="metric-label">Calidad nutricional</span>
+            <span class="muted small" x-text="todayHealthLabel"></span>
+          </div>
+          <div class="quality-gradient">
+            <div class="quality-marker"
+                 x-show="todayHealthPct !== null"
+                 :style="`left:${todayHealthPct}%`"></div>
           </div>
         </div>
       </div>
@@ -266,6 +314,17 @@
           <span class="muted small">kcal</span>
         </div>
         <div class="muted small" x-text="realSurplusHint"></div>
+        <!-- Línea de proteína: cuánto te falta para llegar al target del día -->
+        <div class="protein-deficit" x-show="proteinDeficit > 0" style="margin-top:8px">
+          <span class="rs-lbl">PROTEÍNA</span>
+          <strong x-text="Math.round(stats.protein_g)"></strong><span class="muted small">/<span x-text="targets.protein_g"></span>g</span>
+          <span class="protein-deficit-need">faltan <strong x-text="proteinDeficit"></strong>g</span>
+        </div>
+        <div class="protein-deficit done" x-show="proteinDeficit === 0 && stats.protein_g > 0" style="margin-top:8px">
+          <span class="rs-lbl">PROTEÍNA</span>
+          <strong x-text="Math.round(stats.protein_g)"></strong><span class="muted small">/<span x-text="targets.protein_g"></span>g</span>
+          <span class="positive">✓ objetivo cumplido</span>
+        </div>
       </div>
       <div class="card balance muted-card" x-show="!stats.kcal_burned">
         <div class="metric-label">Superávit estimado</div>
@@ -285,29 +344,7 @@
         <div class="muted small" x-text="recoveryHint"></div>
       </div>
 
-      <!-- Botón cuadrado: Coach nutricional (lanza vista full-screen con cámara) -->
-      <button class="home-coach-tile" x-show="loaded" @click="openCoach()" aria-label="Coach nutricional">
-        <span class="home-coach-icon" aria-hidden="true">
-          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M5 14h22a1 1 0 0 1 1 1v1a10 10 0 0 1-10 10h-4A10 10 0 0 1 4 16v-1a1 1 0 0 1 1-1z"/>
-            <path d="M9 14V9a2 2 0 0 1 2-2h0"/>
-            <path d="M14 14V8a2 2 0 0 1 2-2h0"/>
-            <path d="M19 14v-5a2 2 0 0 1 2-2h0"/>
-            <path d="M3 28h26"/>
-            <circle cx="24" cy="6" r="1.2" fill="currentColor"/>
-            <circle cx="27" cy="9" r="0.7" fill="currentColor"/>
-          </svg>
-        </span>
-        <span class="home-coach-text">
-          <span class="home-coach-title">Coach nutricional</span>
-          <span class="home-coach-sub">Foto a la carta y te digo qué pedir</span>
-        </span>
-        <span class="home-coach-chev" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 6l6 6-6 6"/>
-          </svg>
-        </span>
-      </button>
+
 
       <!-- Separador entre métricas del día y el resto -->
       <div class="home-divider" x-show="loaded"></div>
@@ -420,7 +457,7 @@
         <div class="muted small" x-text="todayLong"></div>
       </header>
 
-      <!-- Resumen mínimo del día: kcal + progress bar + macros, una sola card limpia -->
+      <!-- Resumen del día: kcal + macros + lista colapsable de comidas -->
       <div class="card nut-summary" :class="{ 'is-processing': hasPendingMeals }" x-show="loaded">
         <div class="nut-sum-top">
           <div class="nut-sum-label muted small">
@@ -431,25 +468,118 @@
             <span class="muted small">/ <span x-text="targets.calories || '—'"></span> kcal</span>
           </div>
         </div>
-        <div class="nut-sum-bar">
+        <!-- Ancho = % kcal sobre objetivo · Color = calidad nutricional media del día -->
+        <div class="nut-sum-bar" :title="todayHealthLabel">
           <div class="nut-sum-bar-fill"
-               :style="`width:${Math.min(100, Math.round((todayTotals.calories / (targets.calories || 1)) * 100))}%`"></div>
+               :style="`width:${Math.min(100, Math.round((todayTotals.calories / (targets.calories || 1)) * 100))}%; background:${todayHealthColor}`"></div>
         </div>
+        <!-- Macros + toggle en una sola línea para mantener el card en 2 líneas -->
         <div class="nut-sum-macros">
-          <span class="sum-mac sum-mac-prot"><strong x-text="Math.round(todayTotals.protein_g)"></strong>g de proteína</span>
-          <span class="sum-mac sum-mac-carb"><strong x-text="Math.round(todayTotals.carbs_g)"></strong>g de carbohidrato</span>
-          <span class="sum-mac sum-mac-fat"><strong x-text="Math.round(todayTotals.fat_g)"></strong>g de grasa</span>
+          <span class="sum-mac sum-mac-prot"><strong x-text="Math.round(todayTotals.protein_g)"></strong>g pro</span>
+          <span class="sum-mac sum-mac-carb"><strong x-text="Math.round(todayTotals.carbs_g)"></strong>g car</span>
+          <span class="sum-mac sum-mac-fat"><strong x-text="Math.round(todayTotals.fat_g)"></strong>g gra</span>
+          <button type="button" class="nut-details-toggle inline"
+                  @click="nutDetailsOpen = !nutDetailsOpen"
+                  :aria-expanded="nutDetailsOpen">
+            <span x-show="!nutDetailsOpen">▾ Ver comidas&nbsp;&nbsp;<strong x-text="todayMealsReversed.length"></strong></span>
+            <span x-show="nutDetailsOpen">▴ Ocultar comidas</span>
+          </button>
+        </div>
+
+        <!-- Lista de comidas del día (desplegable). Layout por fila:
+             Fila 1: hora · título (estira)
+             Fila 2: kcal · P/C/G
+             Fila 3: barra calidad + razón · editar/borrar
+             Form inline al pulsar editar (debajo). -->
+        <div class="nut-details" x-show="nutDetailsOpen" x-transition>
+          <ul class="meal-list">
+            <template x-for="m in todayMealsReversed" :key="m.id">
+              <li class="meal-item" :class="{ 'is-pending': m.status === 'pending', 'is-failed': m.status === 'failed', 'is-editing': mealEdit?.id === m.id }">
+
+                <!-- Línea 1: hora + título -->
+                <div class="ml-r1">
+                  <span class="ml-time" x-text="formatTime(m.eaten_at)"></span>
+                  <span class="ml-title" x-text="m.description || 'Comida'"></span>
+                </div>
+
+                <!-- Línea 2: kcal a la izquierda · macros a la derecha -->
+                <div class="ml-r2" x-show="m.status !== 'pending'">
+                  <div class="ml-kcal">
+                    <strong x-text="Math.round(m.calories || 0)"></strong>
+                    <span class="muted small">kcal</span>
+                  </div>
+                  <div class="ml-macros" x-show="m.calories > 0">
+                    <span class="mac mac-prot" :title="'Proteína'"><strong x-text="Math.round(m.protein_g || 0)"></strong>g</span>
+                    <span class="mac mac-carb" :title="'Carbohidratos'"><strong x-text="Math.round(m.carbs_g || 0)"></strong>g</span>
+                    <span class="mac mac-fat" :title="'Grasa'"><strong x-text="Math.round(m.fat_g || 0)"></strong>g</span>
+                  </div>
+                </div>
+
+                <!-- Línea 3: barra de calidad + razón a la izquierda · acciones a la derecha -->
+                <div class="ml-r3">
+                  <div class="ml-quality" x-show="m.status !== 'pending' && m.health_score">
+                    <div class="quality-mini" :title="m.health_reason || ''">
+                      <div class="quality-mini-marker" :style="`left:${healthPctForMeal(m)}%`"></div>
+                    </div>
+                    <span class="quality-reason muted small" x-show="m.health_reason" x-text="m.health_reason"></span>
+                  </div>
+                  <div class="ml-quality" x-show="m.status === 'pending'">
+                    <span class="muted small">⏳ procesando…</span>
+                  </div>
+                  <div class="ml-actions">
+                    <button class="ml-btn" x-show="m.status === 'failed'" @click="retryMeal(m.id)" title="Reintentar" aria-label="Reintentar">🔁</button>
+                    <button class="ml-btn" @click="mealEdit?.id === m.id ? closeMealEdit() : openMealEdit(m)" title="Editar / añadir info" aria-label="Editar">✎</button>
+                    <button class="ml-btn ml-btn-danger" @click="deleteMeal(m.id)" title="Borrar" aria-label="Borrar">🗑</button>
+                  </div>
+                </div>
+
+                <!-- Form inline de refinamiento -->
+                <div class="ml-edit" x-show="mealEdit?.id === m.id" x-transition x-cloak>
+                  <div class="ml-edit-row">
+                    <textarea x-model="mealEdit.text" rows="2" class="ml-edit-textarea"
+                              placeholder="Añade detalles: «integral», «doble ración», «sin queso», «realmente fue una manzana»…"></textarea>
+                    <button type="button" class="ml-edit-mic" :class="{ recording: mealEdit?.recording }"
+                            @click="toggleMealEditMic()" aria-label="Dictar">
+                      <span x-text="mealEdit?.recording ? '⏹' : '🎙'"></span>
+                    </button>
+                  </div>
+                  <label class="ml-edit-time">
+                    <span class="muted small">Hora</span>
+                    <input type="datetime-local" x-model="mealEdit.eaten_at" class="ml-edit-time-input">
+                  </label>
+                  <div class="ml-edit-actions">
+                    <button type="button" class="ml-edit-cancel" @click="closeMealEdit()" :disabled="mealEdit?.saving">Cancelar</button>
+                    <button type="button" class="ml-edit-submit" @click="submitMealEdit()"
+                            :disabled="mealEdit?.saving || (!mealEdit?.text?.trim() && mealEdit?.eaten_at === mealEdit?.original_eaten_at)">
+                      <span x-text="mealEdit?.saving ? '⏳ Guardando…' : '✓ Aplicar'"></span>
+                    </button>
+                  </div>
+                  <p class="error" x-show="mealEdit?.error" x-text="mealEdit?.error"></p>
+                </div>
+
+              </li>
+            </template>
+            <li class="meal-empty muted small" x-show="todayMealsReversed.length === 0">
+              Aún no has registrado comidas hoy.
+            </li>
+          </ul>
         </div>
       </div>
 
-      <!-- Sub-tabs: Registrar | Evaluación (Coach vive en su propia vista, lanzada desde Inicio) -->
-      <div class="subtabs subtabs-2">
+      <!-- Sub-tabs: Registrar | Coach | Evaluación -->
+      <div class="subtabs subtabs-3">
         <button :class="{active: camTab === 'capture'}" @click="camTab = 'capture'">
           <svg class="subtab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
             <circle cx="12" cy="13" r="4"/>
           </svg>
           <span>Registrar</span>
+        </button>
+        <button :class="{active: camTab === 'coach'}" @click="camTab = 'coach'">
+          <svg class="subtab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+          </svg>
+          <span>Coach</span>
         </button>
         <button :class="{active: camTab === 'evaluation'}" @click="camTab = 'evaluation'; loadNutritionEval()">
           <svg class="subtab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -463,8 +593,10 @@
         </button>
       </div>
 
-      <!-- ============= CAPTURAR (mobile: stack · desktop: 2 cols form|log) ============= -->
-      <div x-show="camTab === 'capture'" class="capture-tab capture-grid">
+      <!-- ============= CAPTURAR / COACH (formulario compartido) =============
+           Desktop (≥1000px): 2 columnas, sidebar derecho con lista de comidas
+           Mobile: una columna, lista oculta tras el botón "Ver comidas" del card "Hoy". -->
+      <div x-show="camTab === 'capture' || camTab === 'coach'" class="capture-tab capture-tab-grid">
         <div class="cap-form-col">
 
         <!-- Hero: área cámara 50vh con todos los estados in-place -->
@@ -512,67 +644,112 @@
           </button>
         </div>
 
-        <!-- Acciones: cancelar (izquierda) + guardar (derecha) -->
+        <!-- Acciones: cancelar + acción primaria (Guardar / Recomiéndame según pestaña) -->
         <div class="nut-actions">
           <button type="button" class="nut-cancel-btn"
-                  @click="_resetCaptureUI()"
+                  @click="resetCoachInline()"
                   x-show="cam.preview || textInput.trim()"
-                  :disabled="cam.saving">
+                  :disabled="cam.saving || coachInline.loading">
             ✕ Cancelar
           </button>
-          <button type="button" class="nut-save-btn" @click="captureMeal()"
+          <!-- Guardar comida (pestaña Registrar) -->
+          <button type="button" class="nut-save-btn" x-show="camTab === 'capture'"
+                  @click="captureMeal()"
                   :disabled="(!cam.preview && !textInput.trim()) || cam.saving">
             <span x-text="cam.saving ? '⏳ Guardando…' : '✓ Guardar comida'"></span>
           </button>
+          <!-- Recomiéndame (pestaña Coach) -->
+          <button type="button" class="nut-save-btn coach-btn" x-show="camTab === 'coach'"
+                  @click="askNutritionCoachInline()"
+                  :disabled="(!cam.preview && !textInput.trim()) || coachInline.loading">
+            <span x-text="coachInline.loading ? '🤖 Pensando…' : '🤖 Recomiéndame'"></span>
+          </button>
         </div>
-        <p class="muted small nut-help">
-          Procesamos la foto / texto en segundo plano. Puedes seguir grabando más comidas sin esperar.
+
+        <!-- Pista de uso para coach -->
+        <p class="muted small nut-coach-help" x-show="camTab === 'coach' && !coachInline.html" style="text-align:center;margin-top:10px">
+          Enfoca una carta, tu nevera o describe (texto/voz) lo que ves. Te diré qué te conviene comer ahora según tu día.
         </p>
 
+        <!-- Resultado del coach inline -->
+        <div class="card coach-inline-card" x-show="camTab === 'coach' && coachInline.html" x-cloak>
+          <div class="coach-inline-text" x-html="coachInline.html"></div>
+          <button type="button" class="link-btn coach-inline-reset" @click="resetCoachInline()">↻ Nueva consulta</button>
+        </div>
+
         <p class="error" x-show="cam.error" x-text="cam.error"></p>
+        <p class="error" x-show="coachInline.error" x-text="coachInline.error"></p>
         <p class="muted small" x-show="audio.error" x-text="audio.error"></p>
 
         </div><!-- /cap-form-col -->
 
-        <!-- Columna derecha (desktop) / debajo del form (mobile): hilo del día -->
-        <aside class="cap-log-col" x-show="loaded">
-          <div class="cap-log-head">
-            <h3>Hoy · <span x-text="todayMealsReversed.length"></span> <span class="muted small">comida(s)</span></h3>
-            <span class="muted small pending-pill" x-show="hasPendingMeals">⏳ <span x-text="pendingCount"></span> procesando…</span>
+        <!-- Desktop sidebar: lista de comidas siempre desplegada con scroll propio.
+             En mobile no se renderiza (display:none vía CSS). -->
+        <aside class="nut-desktop-sidebar" x-show="isDesktop">
+          <div class="nds-head">
+            <h3>Comidas de hoy</h3>
+            <span class="muted small"><strong x-text="todayMealsReversed.length"></strong> registradas</span>
           </div>
-          <ul class="cap-log-list">
+          <ul class="meal-list nds-list">
             <template x-for="m in todayMealsReversed" :key="m.id">
-              <li class="cap-log-row" :class="{ 'pending': m.status === 'pending', 'failed': m.status === 'failed' }">
-                <div class="cap-log-row-main">
-                  <div class="cap-log-time" x-text="formatTime(m.eaten_at)"></div>
-                  <div class="cap-log-body">
-                    <div class="cap-log-desc" x-text="m.description || 'Comida'"></div>
-                    <div class="cap-log-macros" x-show="m.status !== 'pending' && m.calories > 0">
-                      <span class="mac mac-prot"><strong x-text="Math.round(m.protein_g)"></strong>g</span>
-                      <span class="mac mac-carb"><strong x-text="Math.round(m.carbs_g)"></strong>g</span>
-                      <span class="mac mac-fat"><strong x-text="Math.round(m.fat_g)"></strong>g</span>
-                    </div>
-                  </div>
-                  <div class="cap-log-kcal">
-                    <strong x-text="Math.round(m.calories)"></strong>
+              <li class="meal-item" :class="{ 'is-pending': m.status === 'pending', 'is-failed': m.status === 'failed', 'is-editing': mealEdit?.id === m.id }">
+                <div class="ml-r1">
+                  <span class="ml-time" x-text="formatTime(m.eaten_at)"></span>
+                  <span class="ml-title" x-text="m.description || 'Comida'"></span>
+                </div>
+                <div class="ml-r2" x-show="m.status !== 'pending'">
+                  <div class="ml-kcal">
+                    <strong x-text="Math.round(m.calories || 0)"></strong>
                     <span class="muted small">kcal</span>
                   </div>
-                  <div class="cap-log-actions">
-                    <button class="link-btn" x-show="m.status === 'failed'" @click="retryMeal(m.id)" title="Reintentar">🔁</button>
-                    <button class="link-btn danger" @click="deleteMeal(m.id)" title="Borrar">🗑</button>
+                  <div class="ml-macros" x-show="m.calories > 0">
+                    <span class="mac mac-prot" :title="'Proteína'"><strong x-text="Math.round(m.protein_g || 0)"></strong>g</span>
+                    <span class="mac mac-carb" :title="'Carbohidratos'"><strong x-text="Math.round(m.carbs_g || 0)"></strong>g</span>
+                    <span class="mac mac-fat" :title="'Grasa'"><strong x-text="Math.round(m.fat_g || 0)"></strong>g</span>
                   </div>
                 </div>
-                <!-- Barra de calidad nutricional por comida -->
-                <div class="cap-log-quality" x-show="m.status !== 'pending' && m.calories > 0">
-                  <div class="quality-bar">
-                    <div class="quality-bar-fill" :class="ratingForMeal(m)"
-                         :style="`width:${mealKcalPct(m)}%`"></div>
+                <div class="ml-r3">
+                  <div class="ml-quality" x-show="m.status !== 'pending' && m.health_score">
+                    <div class="quality-mini" :title="m.health_reason || ''">
+                      <div class="quality-mini-marker" :style="`left:${healthPctForMeal(m)}%`"></div>
+                    </div>
+                    <span class="quality-reason muted small" x-show="m.health_reason" x-text="m.health_reason"></span>
                   </div>
+                  <div class="ml-quality" x-show="m.status === 'pending'">
+                    <span class="muted small">⏳ procesando…</span>
+                  </div>
+                  <div class="ml-actions">
+                    <button class="ml-btn" x-show="m.status === 'failed'" @click="retryMeal(m.id)" title="Reintentar" aria-label="Reintentar">🔁</button>
+                    <button class="ml-btn" @click="mealEdit?.id === m.id ? closeMealEdit() : openMealEdit(m)" title="Editar / añadir info" aria-label="Editar">✎</button>
+                    <button class="ml-btn ml-btn-danger" @click="deleteMeal(m.id)" title="Borrar" aria-label="Borrar">🗑</button>
+                  </div>
+                </div>
+                <div class="ml-edit" x-show="mealEdit?.id === m.id" x-transition x-cloak>
+                  <div class="ml-edit-row">
+                    <textarea x-model="mealEdit.text" rows="2" class="ml-edit-textarea"
+                              placeholder="Añade detalles: «integral», «doble ración», «sin queso», «realmente fue una manzana»…"></textarea>
+                    <button type="button" class="ml-edit-mic" :class="{ recording: mealEdit?.recording }"
+                            @click="toggleMealEditMic()" aria-label="Dictar">
+                      <span x-text="mealEdit?.recording ? '⏹' : '🎙'"></span>
+                    </button>
+                  </div>
+                  <label class="ml-edit-time">
+                    <span class="muted small">Hora</span>
+                    <input type="datetime-local" x-model="mealEdit.eaten_at" class="ml-edit-time-input">
+                  </label>
+                  <div class="ml-edit-actions">
+                    <button type="button" class="ml-edit-cancel" @click="closeMealEdit()" :disabled="mealEdit?.saving">Cancelar</button>
+                    <button type="button" class="ml-edit-submit" @click="submitMealEdit()"
+                            :disabled="mealEdit?.saving || (!mealEdit?.text?.trim() && mealEdit?.eaten_at === mealEdit?.original_eaten_at)">
+                      <span x-text="mealEdit?.saving ? '⏳ Guardando…' : '✓ Aplicar'"></span>
+                    </button>
+                  </div>
+                  <p class="error" x-show="mealEdit?.error" x-text="mealEdit?.error"></p>
                 </div>
               </li>
             </template>
-            <li class="cap-log-empty muted small" x-show="todayMealsReversed.length === 0">
-              Aún no has registrado comidas hoy. Empieza con una foto o describe lo que has comido.
+            <li class="meal-empty muted small" x-show="todayMealsReversed.length === 0">
+              Aún no has registrado comidas hoy.
             </li>
           </ul>
         </aside>
@@ -875,8 +1052,42 @@
       <div class="card weight-input">
         <div class="muted small weight-meta" x-show="lastWeightMeta" x-text="lastWeightMeta"></div>
         <div class="weight-row">
-          <input type="number" step="0.1" placeholder="peso (kg)" x-model.number="weightInput">
+          <input type="text" inputmode="decimal" autocomplete="off" pattern="[0-9]*[.,]?[0-9]*" placeholder="peso (kg)" x-model="weightInput">
           <button class="weight-btn" @click="saveWeight()" :disabled="!weightInput">Registrar</button>
+        </div>
+        <button type="button" class="weight-history-toggle" @click="toggleWeightHistory()">
+          <span x-text="weightHistoryOpen ? 'Ocultar historial' : 'Ver / editar historial'"></span>
+        </button>
+        <div class="weight-history" x-show="weightHistoryOpen" x-transition>
+          <div class="muted small" x-show="!weightHistory.length">Sin registros aún.</div>
+          <ul class="weight-history-list">
+            <template x-for="row in weightHistory" :key="row.id">
+              <li class="weight-history-item">
+                <template x-if="!weightEditing || weightEditing.id !== row.id">
+                  <div class="weight-history-row">
+                    <div class="weight-history-info">
+                      <span class="weight-history-kg" x-text="row.weight_kg + ' kg'"></span>
+                      <span class="muted small" x-text="new Date(row.measured_at).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })"></span>
+                    </div>
+                    <div class="weight-history-actions">
+                      <button type="button" class="weight-history-btn" @click="startEditWeight(row)">Editar</button>
+                      <button type="button" class="weight-history-btn danger" @click="deleteWeightRow(row)">Borrar</button>
+                    </div>
+                  </div>
+                </template>
+                <template x-if="weightEditing && weightEditing.id === row.id">
+                  <div class="weight-history-edit">
+                    <input type="text" inputmode="decimal" autocomplete="off" pattern="[0-9]*[.,]?[0-9]*" x-model="weightEditing.weight_kg" placeholder="kg">
+                    <input type="datetime-local" x-model="weightEditing.measured_at">
+                    <div class="weight-history-actions">
+                      <button type="button" class="weight-history-btn primary" @click="saveEditWeight()">Guardar</button>
+                      <button type="button" class="weight-history-btn" @click="cancelEditWeight()">Cancelar</button>
+                    </div>
+                  </div>
+                </template>
+              </li>
+            </template>
+          </ul>
         </div>
       </div>
 
@@ -932,6 +1143,56 @@
         <h2>Sport</h2>
         <button class="link-btn" @click="view = 'settings'" aria-label="ajustes">⚙</button>
       </header>
+
+      <!-- Estado muscular: dos modos con switch arriba.
+           · Oportunidad: rojo = entrenar ya · verde = ventana óptima · azul = recién hecho
+           · Construcción: verde = construyendo · rojo = perdiendo
+           Layout responsive: 1 col en mobile, 2 col en tablet, 3 col en desktop ancho. -->
+      <div class="card muscle-state" x-show="gym.muscleState?.length || gym.muscleStateLoading">
+        <div class="ms-head">
+          <strong>Estado muscular</strong>
+          <span class="muted small">últimos 14 días</span>
+          <div class="ms-mode-switch" role="tablist" aria-label="Modo de vista">
+            <button type="button" role="tab"
+                    :class="{ active: muscleViewMode === 'opportunity' }"
+                    :aria-selected="muscleViewMode === 'opportunity'"
+                    @click="muscleViewMode = 'opportunity'">Oportunidad</button>
+            <button type="button" role="tab"
+                    :class="{ active: muscleViewMode === 'building' }"
+                    :aria-selected="muscleViewMode === 'building'"
+                    @click="muscleViewMode = 'building'">Construcción</button>
+          </div>
+          <button class="link-btn ms-refresh" @click="loadMuscleState({ force: true })"
+                  :disabled="gym.muscleStateLoading" title="Refrescar">
+            <span x-show="!gym.muscleStateLoading">↻</span>
+            <span x-show="gym.muscleStateLoading">⏳</span>
+          </button>
+        </div>
+        <p class="muted small ms-mode-hint" x-show="muscleViewMode === 'opportunity'">
+          Rojo = entrenar ya · verde = ventana óptima · azul = recién entrenado
+        </p>
+        <p class="muted small ms-mode-hint" x-show="muscleViewMode === 'building'">
+          Verde = construyendo · gris = standby · rojo = perdiendo
+        </p>
+        <ul class="ms-list">
+          <template x-for="m in gym.muscleState" :key="m.muscle">
+            <li class="ms-row" :class="'ms-' + muscleStateFor(m)">
+              <span class="ms-name" x-text="m.label"></span>
+              <div class="ms-bar"
+                   :title="muscleStateLabel(muscleStateFor(m)) + ' · ' + (m.days_since !== null ? 'última hace ' + m.days_since + 'd · ' : 'sin datos · ') + (m.sets_7d || 0) + ' sets 7d'">
+                <div class="ms-bar-axis"></div>
+                <div class="ms-bar-fill"
+                     :style="`background:${muscleScoreColor(muscleScoreFor(m))}; ${muscleScoreFor(m) >= 0 ? 'left:50%; width:' + Math.abs(muscleScoreFor(m)/5*50) + '%' : 'right:50%; width:' + Math.abs(muscleScoreFor(m)/5*50) + '%'}`"></div>
+              </div>
+              <span class="ms-score" :style="`color:${muscleScoreColor(muscleScoreFor(m))}`"
+                    x-text="(muscleScoreFor(m) > 0 ? '+' : '') + muscleScoreFor(m)"></span>
+            </li>
+          </template>
+        </ul>
+        <p class="muted small ms-legend" x-show="!gym.muscleStateLoading && !gym.muscleState?.some((m) => m.days_since !== null)">
+          Aún sin datos de entrenos recientes. Registra unas sesiones para que aparezca tu estado.
+        </p>
+      </div>
 
       <!-- Sesión activa abierta -->
       <div class="card resume-banner" x-show="gym.activeSession">
@@ -1063,7 +1324,7 @@
 
     <!-- ============= GYM ============= -->
     <section x-show="view === 'sport' && sportSub === 'gym'" class="view">
-      <div style="margin-bottom:8px"><button class="link-btn" @click="sportSub = 'menu'" aria-label="volver">← Sport</button></div>
+      <div style="margin-bottom:8px" x-show="gym.subview !== 'summary'"><button class="link-btn" @click="sportSub = 'menu'" aria-label="volver">← Sport</button></div>
 
       <!-- ONBOARDING: sin programa activo -->
       <div x-show="gym.subview === 'onboarding'">
@@ -1114,8 +1375,14 @@
                 <ul class="mg-list">
                   <template x-for="b in grp.items" :key="b.key || b.name">
                     <li class="mg-item">
-                      <div class="mg-item-title" x-text="b.name"></div>
-                      <div class="mg-item-meta muted small" x-text="previewMeta(b)"></div>
+                      <img class="mg-item-thumb" loading="lazy" referrerpolicy="no-referrer"
+                           x-show="b.type === 'exercise' && exerciseImage(b.key)"
+                           :src="exerciseImage(b.key)" :alt="b.name"
+                           @error="$el.style.display='none'">
+                      <div class="mg-item-body">
+                        <div class="mg-item-title" x-text="b.name"></div>
+                        <div class="mg-item-meta muted small" x-text="previewMeta(b)"></div>
+                      </div>
                     </li>
                   </template>
                 </ul>
@@ -1417,6 +1684,10 @@
         <template x-for="ex in summarySetsByExercise()" :key="ex.key">
           <div class="card summary-exercise">
             <div class="summary-ex-head">
+              <img class="summary-ex-thumb" loading="lazy" referrerpolicy="no-referrer"
+                   x-show="exerciseImage(ex.key)"
+                   :src="exerciseImage(ex.key)" :alt="ex.name"
+                   @error="$el.style.display='none'">
               <span class="ex-label" x-text="ex.label + ')'"></span>
               <span class="summary-ex-name" x-text="ex.name"></span>
             </div>
@@ -1527,6 +1798,10 @@
         <!-- Bloque ejercicio -->
         <div x-show="gym.block && gym.block.type === 'exercise'" class="block-card exercise-block" :class="{ blink: gym.blink }">
           <div class="block-type-badge">Ejercicio</div>
+          <img class="exercise-hero-img" loading="lazy" referrerpolicy="no-referrer"
+               x-show="exerciseImage(gym.block?.key)"
+               :src="exerciseImage(gym.block?.key)" :alt="gym.block?.name"
+               @error="$el.style.display='none'">
           <h3 class="block-title" x-text="gym.block?.name"></h3>
           <div class="set-progress">
             Serie <strong x-text="gym.setIndex + 1"></strong> de <span x-text="gym.block?.sets"></span>
@@ -1651,7 +1926,85 @@
           <span style="width:40px"></span>
         </header>
 
-        <!-- Estado pulsera BLE -->
+        <!-- Configuración zona FC — compacto: título + min/max inline -->
+        <div class="card hr-zone-card">
+          <div class="hr-zone-head">
+            <div>
+              <h3 style="margin:0">Zona FC objetivo</h3>
+              <p class="muted small" x-show="cyc.defaultZones" style="margin:2px 0 0">
+                Edad <span x-text="profile.age || 30"></span> · HR max <span x-text="cyc.defaultZones?.hr_max"></span> bpm
+              </p>
+            </div>
+            <div class="hr-zone-vals">
+              <label class="hr-zone-val">
+                <span class="rs-lbl">MIN</span>
+                <input type="number" x-model.number="cyc.hrZoneMin">
+              </label>
+              <label class="hr-zone-val">
+                <span class="rs-lbl">MAX</span>
+                <input type="number" x-model.number="cyc.hrZoneMax">
+              </label>
+            </div>
+          </div>
+          <div class="zone-presets">
+            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z2.min; cyc.hrZoneMax = cyc.defaultZones?.z2.max">Z2 Fondo</button>
+            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z3.min; cyc.hrZoneMax = cyc.defaultZones?.z3.max">Z3 Tempo</button>
+            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z4.min; cyc.hrZoneMax = cyc.defaultZones?.z4.max">Z4 Threshold</button>
+          </div>
+        </div>
+
+        <button class="cta-train" @click="cyclingStart()">▶ EMPEZAR RUTA</button>
+
+        <!-- Readiness: 3 semáforos (músculo, nutrición, clima) -->
+        <div class="card readiness-card">
+          <div class="readiness-head">
+            <strong>¿Listo para rodar?</strong>
+            <button type="button" class="link-btn" @click="loadCyclingReadiness({ force: true })"
+                    :disabled="cycReadinessLoading"
+                    :title="cycReadiness ? ('Actualizado ' + formatTime(cycReadiness.computed_at)) : ''">
+              <span x-show="!cycReadinessLoading">↻</span>
+              <span x-show="cycReadinessLoading">⏳</span>
+            </button>
+          </div>
+          <div class="readiness-loading" x-show="cycReadinessLoading && !cycReadiness">
+            <div class="spinner"></div>
+            <span class="muted small">Evaluando idoneidad…</span>
+          </div>
+          <div class="readiness-grid" x-show="cycReadiness" x-cloak>
+            <div class="rd-cell" :class="'lvl-' + (cycReadiness?.muscle?.level || 'gray')">
+              <div class="rd-dot"></div>
+              <div class="rd-info">
+                <div class="rd-title">Músculo</div>
+                <div class="rd-lbl" x-text="cycReadiness?.muscle?.label || '—'"></div>
+              </div>
+            </div>
+            <div class="rd-cell" :class="'lvl-' + (cycReadiness?.nutrition?.level || 'gray')">
+              <div class="rd-dot"></div>
+              <div class="rd-info">
+                <div class="rd-title">Nutrición</div>
+                <div class="rd-lbl" x-text="cycReadiness?.nutrition?.label || '—'"></div>
+              </div>
+            </div>
+            <div class="rd-cell" :class="'lvl-' + (cycReadiness?.weather?.level || 'gray')">
+              <div class="rd-dot"></div>
+              <div class="rd-info">
+                <div class="rd-title">Clima</div>
+                <div class="rd-lbl" x-text="cycReadiness?.weather?.label || '—'"></div>
+              </div>
+            </div>
+          </div>
+          <p class="muted small" x-show="cycReadinessError" x-text="cycReadinessError"></p>
+        </div>
+
+        <h3>Histórico</h3>
+        <button type="button" class="secondary" @click="cyc.sub = 'history'; loadCyclingHistory()">Ver rutas anteriores</button>
+
+        <h3>Segmentos</h3>
+        <p class="muted small">Crea segmentos desde rutas anteriores. Al pasar por ellos en una ruta nueva, se registrará el tiempo y se comparará con tu PR.</p>
+        <button type="button" class="secondary" @click="openSegmentsView()">Ver / crear segmentos</button>
+
+        <!-- Estado pulsera BLE (movido al fondo: menos prioridad visual) -->
+        <h3 style="margin-top:20px">Pulsera HR</h3>
         <div class="watch-banner" x-show="ble.connected" @click="disconnectBle()">
           <span class="watch-pulse"></span>
           <div style="flex:1">
@@ -1667,30 +2020,6 @@
             <div class="muted small" x-show="!ble.supported">Abre desde Bluefy para HR live por BLE</div>
           </div>
         </div>
-
-        <!-- Configuración zona FC -->
-        <div class="card">
-          <h3>Zona FC objetivo</h3>
-          <p class="muted small" x-show="cyc.defaultZones">Edad <span x-text="profile.age || 30"></span> · HR max <span x-text="cyc.defaultZones?.hr_max"></span> bpm</p>
-          <div class="row2">
-            <label>Min <input type="number" x-model.number="cyc.hrZoneMin"></label>
-            <label>Max <input type="number" x-model.number="cyc.hrZoneMax"></label>
-          </div>
-          <div class="zone-presets">
-            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z2.min; cyc.hrZoneMax = cyc.defaultZones?.z2.max">Z2 Fondo</button>
-            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z3.min; cyc.hrZoneMax = cyc.defaultZones?.z3.max">Z3 Tempo</button>
-            <button type="button" class="action-pill" @click="cyc.hrZoneMin = cyc.defaultZones?.z4.min; cyc.hrZoneMax = cyc.defaultZones?.z4.max">Z4 Threshold</button>
-          </div>
-        </div>
-
-        <button class="cta-train" @click="cyclingStart()">▶ EMPEZAR RUTA</button>
-
-        <h3>Histórico</h3>
-        <button type="button" class="secondary" @click="cyc.sub = 'history'; loadCyclingHistory()">Ver rutas anteriores</button>
-
-        <h3>Segmentos</h3>
-        <p class="muted small">Crea segmentos desde rutas anteriores. Al pasar por ellos en una ruta nueva, se registrará el tiempo y se comparará con tu PR.</p>
-        <button type="button" class="secondary" @click="openSegmentsView()">Ver / crear segmentos</button>
       </div>
 
       <!-- SEGMENTOS: lista + selector de ruta en la misma pantalla -->
@@ -1895,7 +2224,7 @@
               </svg>
             </span>
           </button>
-          <button :class="{active: cyc.ridePane === 'ghost'}" @click="cyc.ridePane = 'ghost'" aria-label="ghost">
+          <button :class="{active: cyc.ridePane === 'ghost', 'tab-blink': cyc.activeSeg, 'tab-approach': !!cyc.approachSeg && !cyc.activeSeg}" @click="cyc.ridePane = 'ghost'" aria-label="ghost">
             <span class="ride-tab-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 2a8 8 0 0 0-8 8v11l3-2 3 2 2-2 3 2 2-2 3 2V10a8 8 0 0 0-8-8z"/>
@@ -2056,50 +2385,140 @@
           <button class="ride-end-btn" @click="cyclingStop()">■ TERMINAR RUTA</button>
         </div>
 
-        <!-- ============= PANEL GHOST (preparado, ghost real cuando haya 3+ rutas) ============= -->
+        <!-- ============= PANEL GHOST ============= -->
         <div x-show="cyc.ridePane === 'ghost'" class="ride-ghost">
 
-          <!-- Zona principal: ghost ruta completa -->
-          <div class="card ghost-section">
-            <div class="ghost-head">
-              <div class="rs-lbl">RUTA COMPLETA</div>
-              <div class="ghost-status muted small">Esperando rutas previas similares…</div>
-            </div>
-            <div class="ghost-mini">
-              <div class="ghost-mini-stat">
-                <div class="rs-lbl">vs PR</div>
-                <div class="ghost-delta neutral">—</div>
+          <!-- Alerta de aproximación a un segmento (parpadea) -->
+          <div class="ghost-approach" x-show="cyc.approachSeg" x-cloak>
+            <div class="ghost-approach-row">
+              <span class="ghost-approach-ico">⚠</span>
+              <div class="ghost-approach-text">
+                <strong>Aproximándose</strong>
+                <span x-text="cyc.approachSeg?.name"></span>
               </div>
-              <div class="ghost-mini-stat">
-                <div class="rs-lbl">HR vs PR</div>
-                <div class="ghost-delta neutral">—</div>
+              <span class="ghost-approach-dist" x-text="(cyc.approachDistM || 0) + ' m'"></span>
+            </div>
+          </div>
+
+          <!-- Sin segmentos definidos -->
+          <div class="ghost-empty" x-show="!(cyc.segments && cyc.segments.length)">
+            <div class="ghost-empty-ico">👻</div>
+            <p class="muted small">No hay segmentos definidos todavía.</p>
+            <p class="muted small">Pasa una ruta varias veces y luego créalos en <em>Sport → Bicicleta → Segmentos</em>.</p>
+          </div>
+
+          <!-- Hay segmentos: panel funcional -->
+          <div class="ghost-panel" x-show="cyc.segments && cyc.segments.length">
+
+            <!-- Fila 1: Selector + Map toggle -->
+            <div class="ghost-row1">
+              <div class="ghost-selector" :class="{ 'is-disabled': !ghostHasInside }">
+                <select x-model.number="cyc.selectedSegId"
+                        @change="loadSegmentGhostData(cyc.selectedSegId)"
+                        class="ghost-select"
+                        :disabled="!ghostHasInside">
+                  <option :value="null" x-show="!ghostHasInside">— no estás en ningún segmento —</option>
+                  <template x-for="opt in ghostSelectorOptions" :key="opt.id">
+                    <option :value="opt.id" x-text="opt.name"></option>
+                  </template>
+                </select>
+                <span class="ghost-selector-chev" aria-hidden="true">▾</span>
+                <span class="ghost-selector-badge" x-show="ghostHasInside" x-text="ghostInsideCount"></span>
+              </div>
+              <button type="button" class="ghost-map-toggle" :class="{ active: cyc.ghostMapVisible }"
+                      @click="toggleGhostMap()" aria-label="Mostrar/ocultar mapa">
+                🗺
+              </button>
+            </div>
+
+            <!-- Mapa colapsable -->
+            <div class="ghost-map-wrap" x-show="cyc.ghostMapVisible" x-cloak>
+              <div id="ghostMap" class="ghost-map"></div>
+            </div>
+
+            <!-- Fila 2: Velocidad instantánea + media (GRANDES, legibles a 60cm) -->
+            <div class="ghost-speeds">
+              <div class="gs-cell gs-inst">
+                <div class="rs-lbl">VEL · km/h</div>
+                <div class="gs-val">
+                  <span class="gs-int" x-text="Math.floor(cyc.speed || 0)"></span><!--
+                  --><span class="gs-dec">.<span x-text="Math.floor(((cyc.speed || 0) * 10) % 10)"></span></span>
+                </div>
+              </div>
+              <div class="gs-cell gs-avg">
+                <div class="rs-lbl">MEDIA · km/h</div>
+                <div class="gs-val gs-val-sm" x-text="cyc.avgSpeed != null ? cyc.avgSpeed.toFixed(1) : '–'"></div>
               </div>
             </div>
-          </div>
 
-          <!-- Zona secundaria: ghost segmento (aparece sólo dentro de uno) -->
-          <div class="card ghost-section" style="opacity:0.5">
-            <div class="ghost-head">
-              <div class="rs-lbl">SEGMENTO ACTIVO</div>
-              <div class="ghost-status muted small">No estás en ningún segmento</div>
+            <!-- Fila 3: Progreso del segmento (izda → dcha) + tiempo elapsed -->
+            <div class="ghost-row3" x-show="cyc.activeSeg">
+              <div class="ghost-progress">
+                <div class="ghost-progress-fill" :style="`width:${ghostProgressPct}%`"></div>
+              </div>
+              <div class="ghost-elapsed">
+                <span class="rs-lbl">EN SEG</span>
+                <strong x-text="cyc.ghostElapsedFmt || '0:00'"></strong>
+              </div>
             </div>
-          </div>
 
-          <!-- Plan info -->
-          <div class="card" style="margin-top:8px">
-            <p class="muted small">
-              <strong>Cómo funciona el modo Ghost</strong> · Tras 3+ rutas similares la app detectará segmentos automáticamente.
-              Mientras ruedas verás dos comparativas: una contra tu PR de la ruta entera, y otra contra el PR de cada segmento que vayas atravesando.
-            </p>
-            <p class="muted small">
-              Los datos comparativos no son sólo tiempo: también HR, velocidad y power. Sabrás si estás "yendo igual de rápido pero con HR más bajo" — señal clara de mejora física.
-            </p>
-            <p class="muted small" x-show="!isDesktop">
-              💻 Para crear segmentos manualmente trazándolos en el mapa con el ratón, abre la app desde un navegador desktop.
-            </p>
-          </div>
+            <!-- Bloque destacado: SIGUIENTE FANTASMA POR DELANTE (lo más importante) -->
+            <div class="ghost-next" x-show="cyc.activeSeg && ghostNextAhead">
+              <div class="gn-arrow">▲</div>
+              <div class="gn-info">
+                <div class="rs-lbl">SIGUIENTE A PILLAR</div>
+                <div class="gn-name" x-text="ghostNextAhead?.label || '—'"></div>
+              </div>
+              <div class="gn-time">
+                +<span x-text="formatSec(Math.abs(ghostNextAhead?.deltaSec || 0))"></span>
+              </div>
+            </div>
+            <div class="ghost-next ghost-next-empty" x-show="cyc.activeSeg && !ghostNextAhead">
+              <div class="gn-arrow">🏆</div>
+              <div class="gn-info">
+                <div class="rs-lbl">VAS EN CABEZA</div>
+                <div class="gn-name" x-show="ghostNextBehind">
+                  Detrás: <span x-text="ghostNextBehind?.label"></span> a <span x-text="formatSec(Math.abs(ghostNextBehind?.deltaSec || 0))"></span>
+                </div>
+              </div>
+            </div>
 
-          <button class="ride-end-btn" @click="cyclingStop()">■ TERMINAR RUTA</button>
+            <!-- Pentagrama vertical: 5 carriles, tú en el medio (o arriba/abajo según rank) -->
+            <div class="ghost-staff" x-show="cyc.activeSeg">
+              <!-- Lines del pentagrama (5 verticales tenues) -->
+              <div class="gs-line" style="left:12%"></div>
+              <div class="gs-line" style="left:30%"></div>
+              <div class="gs-line" style="left:50%"></div>
+              <div class="gs-line" style="left:70%"></div>
+              <div class="gs-line" style="left:88%"></div>
+
+              <!-- Linea horizontal que marca "yo" -->
+              <div class="gs-me-line" :style="`top:${ghostMyY}%`"></div>
+
+              <!-- Mi punto (siempre carril central, posición vertical según rank) -->
+              <div class="gs-me" :style="`top:${ghostMyY}%; left:50%`">
+                <div class="gs-me-dot"></div>
+                <div class="gs-me-lbl">TÚ</div>
+              </div>
+
+              <!-- Rivales -->
+              <template x-for="c in ghostCompetitorsVertical" :key="c.id">
+                <div class="gs-rival" :class="'gs-' + c.dir"
+                     :style="`top:${c.y}%; left:${c.x}%`">
+                  <div class="gs-rival-dot"></div>
+                  <div class="gs-rival-lbl">
+                    <strong x-text="c.label"></strong>
+                    <span x-text="(c.deltaSec >= 0 ? '+' : '−') + formatSec(Math.abs(c.deltaSec))"></span>
+                  </div>
+                </div>
+              </template>
+
+              <!-- Etiqueta arriba/abajo -->
+              <div class="gs-axis-top muted small">↑ por delante</div>
+              <div class="gs-axis-bot muted small">por detrás ↓</div>
+            </div>
+
+          </div>
         </div>
 
       </div>
@@ -2311,18 +2730,101 @@
           <div class="settings-pane" x-show="settingsSection === 'profile'">
             <div class="card">
               <h3>Perfil</h3>
+              <p class="muted small">Datos estáticos sobre ti. Para objetivos de entreno/dieta, ve a "Objetivos".</p>
               <label>Nombre <input x-model="profile.display_name"></label>
               <div class="row2">
-                <label>Peso (kg) <input type="number" step="0.1" x-model.number="profile.weight_kg"></label>
+                <label>Peso actual (kg) <input type="number" step="0.1" x-model.number="profile.weight_kg"></label>
                 <label>Altura (cm) <input type="number" x-model.number="profile.height_cm"></label>
               </div>
               <div class="row2">
                 <label>Edad <input type="number" x-model.number="profile.age"></label>
-                <label>Superávit % <input type="number" x-model.number="profile.surplus_pct"></label>
+                <label>Grasa corporal % <input type="number" step="0.1" x-model.number="profile.body_fat_pct" placeholder="opcional"></label>
               </div>
-              <label>Proteína g/kg <input type="number" step="0.1" x-model.number="profile.protein_per_kg"></label>
-              <label>Calorías override <input type="number" x-model.number="profile.target_calories" placeholder="auto"></label>
               <button @click="saveProfile()">Guardar perfil</button>
+            </div>
+          </div>
+
+          <!-- Objetivos -->
+          <div class="settings-pane" x-show="settingsSection === 'goals'">
+            <div class="card">
+              <h3>Objetivos</h3>
+              <p class="muted small">Qué quieres conseguir. De aquí salen el target de calorías, proteína y el aviso diario en la home.</p>
+
+              <label>Meta principal</label>
+              <div class="goal-picker">
+                <button type="button" class="goal-opt" :class="{ active: (profile.goal || 'gain') === 'gain' }" @click="profile.goal = 'gain'">
+                  <div class="goal-ico">📈</div>
+                  <div class="goal-lbl">Ganar masa</div>
+                  <div class="goal-desc muted small">superávit kcal</div>
+                </button>
+                <button type="button" class="goal-opt" :class="{ active: profile.goal === 'maintain' }" @click="profile.goal = 'maintain'">
+                  <div class="goal-ico">⚖️</div>
+                  <div class="goal-lbl">Mantener</div>
+                  <div class="goal-desc muted small">equilibrio kcal</div>
+                </button>
+                <button type="button" class="goal-opt" :class="{ active: profile.goal === 'lose' }" @click="profile.goal = 'lose'">
+                  <div class="goal-ico">📉</div>
+                  <div class="goal-lbl">Perder grasa</div>
+                  <div class="goal-desc muted small">déficit kcal</div>
+                </button>
+              </div>
+
+              <div class="row2" style="margin-top:14px">
+                <label>Peso objetivo (kg) <input type="number" step="0.1" x-model.number="profile.target_weight_kg" placeholder="opcional"></label>
+                <label x-show="(profile.goal || 'gain') !== 'maintain'">
+                  <span x-text="(profile.goal || 'gain') === 'lose' ? 'Déficit %' : 'Superávit %'"></span>
+                  <input type="number" step="1" x-model.number="profile.surplus_pct" placeholder="10-20">
+                </label>
+              </div>
+
+              <label>Proteína g/kg <input type="number" step="0.1" x-model.number="profile.protein_per_kg" placeholder="1.6-2.2"></label>
+              <label>Calorías objetivo (override manual) <input type="number" x-model.number="profile.target_calories" placeholder="auto desde peso + meta"></label>
+
+              <p class="muted small" style="margin-top:8px">
+                <strong>Recomendaciones:</strong> ganar masa → superávit 10-20%, proteína 1.6-2.2 g/kg. Perder grasa → déficit 15-25%, proteína 2.0-2.4 g/kg.
+              </p>
+
+              <button @click="saveProfile()">Guardar objetivos</button>
+            </div>
+          </div>
+
+          <!-- Permisos -->
+          <div class="settings-pane" x-show="settingsSection === 'permissions'"
+               x-init="$watch('settingsSection', (v) => { if (v === 'permissions') refreshPermissions() }); refreshPermissions()">
+            <div class="card">
+              <h3>Permisos del navegador</h3>
+              <p class="muted small">Estado actual de cada permiso que la app puede pedir. Pulsa "Verificar" para refrescar o "Conceder" si te falta alguno.</p>
+              <button type="button" class="action-pill" @click="refreshPermissions()" :disabled="permsChecking" style="margin-bottom:8px">
+                <span x-text="permsChecking ? '⏳ Comprobando…' : '↻ Verificar todos'"></span>
+              </button>
+              <ul class="perms-list">
+                <template x-for="p in [
+                    { key: 'gps',      icon: '📍', label: 'Ubicación (GPS)',   desc: 'Necesario para rutas de bicicleta y track ghost.' },
+                    { key: 'cam',      icon: '📷', label: 'Cámara',            desc: 'Foto de comidas y consulta al coach nutricional.' },
+                    { key: 'mic',      icon: '🎙', label: 'Micrófono',         desc: 'Dictado de comidas y refinamientos.' },
+                    { key: 'notif',    icon: '🔔', label: 'Notificaciones',    desc: 'Avisos del coach y recordatorios.' },
+                    { key: 'ble',      icon: '♥',  label: 'Bluetooth (BLE)',   desc: 'Conectar pulsera HR en sesión.' },
+                    { key: 'wakeLock', icon: '🔆', label: 'Pantalla activa',   desc: 'Mantener pantalla encendida durante rutas.' },
+                  ]" :key="p.key">
+                  <li class="perm-row" :class="'lvl-' + permLevel(permsState[p.key])">
+                    <span class="perm-ico" x-text="p.icon"></span>
+                    <div class="perm-info">
+                      <div class="perm-name" x-text="p.label"></div>
+                      <div class="muted small" x-text="p.desc"></div>
+                    </div>
+                    <span class="perm-state" x-text="permStateLabel(permsState[p.key])"></span>
+                    <button type="button" class="perm-btn"
+                            x-show="permsState[p.key] === 'prompt' || permsState[p.key] === 'unknown'"
+                            @click="requestPermission(p.key)">Conceder</button>
+                    <span class="perm-locked muted small"
+                          x-show="permsState[p.key] === 'denied'"
+                          title="Permiso denegado. Cámbialo en Ajustes del sistema / navegador.">🔒 sistema</span>
+                  </li>
+                </template>
+              </ul>
+              <p class="muted small" style="margin-top:10px">
+                <strong>iOS PWA</strong>: el micrófono se pide cada vez por restricción del sistema. Solo se activa cuando pulsas 🎙. Para evitarlo, instala la app en pantalla de inicio (compartir → Añadir a pantalla de inicio).
+              </p>
             </div>
           </div>
 
@@ -2504,6 +3006,6 @@
     </nav>
   </main>
 
-  <script type="module" src="/js/app.js?v=96"></script>
+  <script type="module" src="/js/app.js?v=115"></script>
 </body>
 </html>

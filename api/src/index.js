@@ -195,6 +195,100 @@ async function runCoachCheck(env, db) {
 
 function tryJson(s) { try { return s ? JSON.parse(s) : null; } catch { return null; } }
 
+// Weather durante la VENTANA esperada de ruta (no solo "ahora").
+// `durationHours` = duración esperada de la ruta (basada en la media histórica).
+// Evalúa max temp y max precip durante esa ventana, así detecta calor extremo
+// que te va a pillar a mitad de camino aunque ahora estés a 24°.
+async function fetchReadinessWeather(lat, lng, durationHours = 2) {
+  // Cubrimos un margen extra (duración + 1h) por si la ruta se alarga
+  const horizon = Math.max(2, Math.min(8, Math.ceil(durationHours + 1)));
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lng.toFixed(3)}`
+    + `&current=temperature_2m,precipitation,weather_code`
+    + `&hourly=temperature_2m,precipitation_probability,uv_index`
+    + `&forecast_hours=${horizon}&timezone=auto`;
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 6000);
+  const r = await fetch(url, { signal: ctrl.signal });
+  clearTimeout(t);
+  if (!r.ok) return null;
+  const j = await r.json();
+  const tNow = j.current?.temperature_2m;
+  const precipNow = j.current?.precipitation ?? 0;
+  const temps = j.hourly?.temperature_2m || [];
+  const probs = j.hourly?.precipitation_probability || [];
+  const uv = j.hourly?.uv_index || [];
+  // Ventana = duración esperada (redondeada a entero). Mínimo 2 horas.
+  const n = Math.max(2, Math.min(horizon, Math.ceil(durationHours)));
+  const tempWindow = temps.slice(0, n);
+  const probWindow = probs.slice(0, n);
+  const uvWindow = uv.slice(0, n);
+  const tMax = tempWindow.length ? Math.max(...tempWindow) : tNow;
+  const probMax = probWindow.length ? Math.max(...probWindow) : 0;
+  const uvMax = uvWindow.length ? Math.max(...uvWindow) : 0;
+  // Heurística (con peso a calor sostenido durante la ruta):
+  //  rojo:  lluvia ahora, lluvia >70% en la ventana, calor ≥30°,
+  //         o calor ≥27° con UV ≥7 (insolación severa)
+  //  amari: lluvia 40-70%, calor 26-30°, frío ≤4°
+  //  verde: resto
+  const fmtDur = `(${Math.round(durationHours * 10) / 10}h)`;
+  let level = 'green', label = `${Math.round(tNow)}°`;
+  if (precipNow > 0.2) { level = 'red'; label = 'Lluvia ahora'; }
+  else if (probMax >= 70) { level = 'red'; label = `Lluvia ${probMax}% ${fmtDur}`; }
+  else if (tMax >= 30) { level = 'red'; label = `Calor ${Math.round(tMax)}° en ${n}h`; }
+  else if (tMax >= 27 && uvMax >= 7) { level = 'red'; label = `Calor + UV ${Math.round(uvMax)}`; }
+  else if (probMax >= 40) { level = 'yellow'; label = `Lluvia posible ${probMax}%`; }
+  else if (tMax >= 26) { level = 'yellow'; label = `${Math.round(tNow)}°→${Math.round(tMax)}° en ${n}h`; }
+  else if (tNow <= 4) { level = 'yellow'; label = `Frío ${Math.round(tNow)}°`; }
+  else { level = 'green'; label = `${Math.round(tNow)}° estable ${fmtDur}`; }
+  return { level, label, temp_now: tNow, temp_max: tMax, precip_prob_max: probMax, uv_max: uvMax, hours_evaluated: n };
+}
+
+// Evalúa fatiga muscular y nutrición/digestión con el LLM.
+// Devuelve { muscle: {level, label}, nutrition: {level, label} } o null si falla.
+async function evaluateReadinessLLM(profile, { cyclingHistory, meals }, env) {
+  const { callLLM } = await import('./coach.js');
+  const provider = profile.nutrition_provider || profile.llm_provider || 'openrouter';
+  const key = profile.nutrition_api_key || profile.llm_api_key || env?.OPENROUTER_API_KEY;
+  if (!key) return null;
+  const model = profile.nutrition_model || 'deepseek/deepseek-chat';
+  const system = `Evalúas si un ciclista debería salir a rodar AHORA. Devuelves SOLO JSON, sin prosa.
+Eres conciso, basado en evidencia. Sin condescendencia.
+
+CRITERIOS:
+- Fatiga muscular: una ruta hace <12h con >30 min o >15 km = pierna cargada (yellow). Múltiples rutas seguidas sin descanso o ruta dura hace <24h = rojo. Sin rutas en 48h = green.
+- Nutrición/digestión: comida >300 kcal hace <90 min = digestión activa (yellow). Comida pesada (>600 kcal) hace <120 min = rojo. Ligera (<200 kcal) o >2h = green. Sin comer nada en >5h y baja kcal hoy = yellow (riesgo bajón).
+
+LABELS: máximo 3 palabras, en español, sin emojis. Ej: "Pierna cargada", "Recuperado", "Digestión activa", "Sin comer 6h".
+
+Formato:
+{"muscle":{"level":"green|yellow|red","label":"..."},"nutrition":{"level":"green|yellow|red","label":"..."}}`;
+  const userPayload = {
+    ahora: new Date().toISOString(),
+    rutas_recientes: cyclingHistory,
+    comidas_12h: meals,
+  };
+  const raw = await callLLM({
+    provider, key, model,
+    system,
+    messages: [{ role: 'user', content: JSON.stringify(userPayload) }],
+    jsonOnly: true,
+  });
+  let parsed;
+  try {
+    let s = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+    const a = s.indexOf('{'), b = s.lastIndexOf('}');
+    if (a !== -1 && b > a) s = s.slice(a, b + 1);
+    parsed = JSON.parse(s);
+  } catch { return null; }
+  const norm = (x) => {
+    if (!x) return null;
+    const lvl = ['green', 'yellow', 'red'].includes(x.level) ? x.level : 'gray';
+    const lbl = String(x.label || '').slice(0, 40);
+    return { level: lvl, label: lbl };
+  };
+  return { muscle: norm(parsed.muscle), nutrition: norm(parsed.nutrition) };
+}
+
 // Procesa una comida via LLM y actualiza la fila. Se invoca vía ctx.waitUntil()
 // para no bloquear la respuesta. La fuente (texto/imagen) se preserva siempre.
 async function processMealLLM(env, mealId, { image, text }) {
@@ -205,8 +299,10 @@ async function processMealLLM(env, mealId, { image, text }) {
     if (image) out = await parseNutritionFromImage(profile, image, env, text || null);
     else out = await parseNutrition(profile, text, env);
     const t = out.totals || {};
+    const hs = Number.isFinite(Number(out.health_score)) ? Math.max(1, Math.min(5, Math.round(Number(out.health_score)))) : null;
+    const hr = typeof out.health_reason === 'string' ? out.health_reason.slice(0, 100) : null;
     await env.DB.prepare(
-      `UPDATE meals SET description = ?, grams = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, raw = ?, status = 'done', error_msg = NULL WHERE id = ?`,
+      `UPDATE meals SET description = ?, grams = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, raw = ?, health_score = ?, health_reason = ?, status = 'done', error_msg = NULL WHERE id = ?`,
     ).bind(
       out.description || 'Comida',
       t.grams || null,
@@ -216,6 +312,8 @@ async function processMealLLM(env, mealId, { image, text }) {
       t.fat_g || 0,
       t.fiber_g || null,
       JSON.stringify(out),
+      hs,
+      hr,
       mealId,
     ).run();
   } catch (e) {
@@ -373,12 +471,42 @@ async function handle(req, env, ctx) {
     return json({ ok: true, id }, 200, cors(env, req));
   }
 
+  // Refinamiento: el usuario añade información adicional (texto) y/o cambia la hora.
+  // - Si hay texto: concatena al source_text y reanaliza con LLM (imagen + texto fusionados).
+  // - Si hay eaten_at: actualiza la hora (sin recalcular macros, no depende del LLM).
+  if (p.startsWith('/api/meals/') && p.endsWith('/refine') && method === 'POST') {
+    const id = parsePathId(p.split('/')[3]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
+    const { text, eaten_at } = await req.json();
+    const extra = (text || '').toString().trim();
+    const newWhen = (eaten_at || '').toString().trim();
+    if (!extra && !newWhen) return json({ error: 'falta texto o eaten_at' }, 400, cors(env, req));
+    const meal = await db.d1.prepare('SELECT source_text, source_image FROM meals WHERE id = ?').bind(id).first();
+    if (!meal) return json({ error: 'no existe' }, 404, cors(env, req));
+
+    // Actualiza eaten_at directamente si vino (formato ISO o "YYYY-MM-DD HH:MM[:SS]")
+    if (newWhen) {
+      await db.d1.prepare('UPDATE meals SET eaten_at = ? WHERE id = ?').bind(newWhen, id).run();
+    }
+
+    // Si hay texto, reanaliza con LLM
+    if (extra) {
+      const prev = (meal.source_text || '').trim();
+      const combined = prev ? `${prev}\n[Refinamiento del usuario]: ${extra}` : extra;
+      await db.d1.prepare("UPDATE meals SET source_text = ?, status = 'pending', description = '⏳ Reanalizando…', error_msg = NULL WHERE id = ?")
+        .bind(combined, id).run();
+      if (ctx?.waitUntil) ctx.waitUntil(processMealLLM(env, id, { image: meal.source_image, text: combined }));
+      else await processMealLLM(env, id, { image: meal.source_image, text: combined });
+    }
+    const row = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(id).first();
+    return json(row, 200, cors(env, req));
+  }
+
   // Edición manual (corrección por el usuario)
   if (p.startsWith('/api/meals/') && method === 'PATCH') {
     const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const b = await req.json();
     const fields = []; const vals = [];
-    for (const k of ['description', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'grams']) {
+    for (const k of ['description', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'grams', 'health_score', 'health_reason', 'eaten_at']) {
       if (b[k] !== undefined) { fields.push(`${k} = ?`); vals.push(b[k]); }
     }
     if (!fields.length) return json({ ok: true }, 200, cors(env, req));
@@ -468,9 +596,11 @@ async function handle(req, env, ctx) {
     try {
       const out = await parseNutritionFromImage(profile, image, env);
       const totals = out.totals || {};
+      const hs = Number.isFinite(Number(out.health_score)) ? Math.max(1, Math.min(5, Math.round(Number(out.health_score)))) : null;
+      const hr = typeof out.health_reason === 'string' ? out.health_reason.slice(0, 100) : null;
       // Update fila existente
       await db.d1.prepare(
-        `UPDATE meals SET description = ?, grams = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, raw = ? WHERE id = ?`,
+        `UPDATE meals SET description = ?, grams = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, raw = ?, health_score = ?, health_reason = ? WHERE id = ?`,
       ).bind(
         out.description || 'Comida',
         totals.grams || null,
@@ -480,6 +610,8 @@ async function handle(req, env, ctx) {
         totals.fat_g || 0,
         totals.fiber_g || null,
         JSON.stringify(out),
+        hs,
+        hr,
         pending.id,
       ).run();
       const updated = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(pending.id).first();
@@ -527,6 +659,34 @@ async function handle(req, env, ctx) {
     if (Object.keys(patch).length) await db.updateProfile(patch);
     return json(row, 200, cors(env, req));
   }
+  if (p.startsWith('/api/body/') && method === 'PATCH') {
+    const id = parseInt(p.split('/').pop(), 10);
+    if (!id) return json({ error: 'invalid id' }, 400, cors(env, req));
+    const body = await req.json();
+    const allowed = ['measured_at', 'weight_kg', 'body_fat_pct', 'muscle_mass_kg', 'waist_cm', 'notes'];
+    const fields = [], vals = [];
+    for (const k of allowed) {
+      if (k in body) { fields.push(`${k} = ?`); vals.push(body[k]); }
+    }
+    if (!fields.length) return json({ error: 'no fields' }, 400, cors(env, req));
+    vals.push(id);
+    await db.d1.prepare(`UPDATE body_log SET ${fields.join(', ')} WHERE id = ?`).bind(...vals).run();
+    const row = await db.d1.prepare('SELECT * FROM body_log WHERE id = ?').bind(id).first();
+    // si editamos el último peso, refrescamos profile.weight_kg con el más reciente
+    if ('weight_kg' in body) {
+      const latest = await db.d1.prepare('SELECT weight_kg FROM body_log WHERE weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 1').first();
+      if (latest?.weight_kg) await db.updateProfile({ weight_kg: latest.weight_kg });
+    }
+    return json(row, 200, cors(env, req));
+  }
+  if (p.startsWith('/api/body/') && method === 'DELETE') {
+    const id = parseInt(p.split('/').pop(), 10);
+    if (!id) return json({ error: 'invalid id' }, 400, cors(env, req));
+    await db.d1.prepare('DELETE FROM body_log WHERE id = ?').bind(id).run();
+    const latest = await db.d1.prepare('SELECT weight_kg FROM body_log WHERE weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 1').first();
+    if (latest?.weight_kg) await db.updateProfile({ weight_kg: latest.weight_kg });
+    return json({ ok: true }, 200, cors(env, req));
+  }
 
   // --- Stats: días con kcal, proteína, peso, semáforo ---
   if (p === '/api/stats/days' && method === 'GET') {
@@ -536,17 +696,33 @@ async function handle(req, env, ctx) {
     const h = Number(profile.height_cm) || 175;
     const age = Number(profile.age) || 30;
     const ppk = Number(profile.protein_per_kg) || 2.0;
-    const surplus = (Number(profile.surplus_pct) || 15) / 100;
-    const tdee = Math.round((10 * w + 6.25 * h - 5 * age + 5) * 1.55 * (1 + surplus));
-    const targetKcal = profile.target_calories || tdee;
+    const pct = (Number(profile.surplus_pct) || 15) / 100;
+    const goal = profile.goal || 'gain';
+    const tdee = Math.round((10 * w + 6.25 * h - 5 * age + 5) * 1.55);
+    const factor = goal === 'lose' ? (1 - pct) : goal === 'maintain' ? 1 : (1 + pct);
+    const targetKcal = profile.target_calories || Math.round(tdee * factor);
     const targetProt = profile.target_protein_g || Math.round(w * ppk);
 
     // Trae meals + body_log + daily_summary últimos N días en una pasada
     const sinceSql = toSqliteDate(new Date(Date.now() - n * 86400000).toISOString());
     const [mealsRes, bodyRes, dailyRes] = await Promise.all([
-      // Bucketing por día lógico (resta 3h antes de extraer la fecha)
+      // Bucketing por día lógico (resta 3h antes de extraer la fecha).
+      // lunch/dinner = comidas con kcal>0 en ventanas amplias por hora UTC (absorbe DST).
+      // health_avg = media ponderada por calorías de health_score (1-5).
       db.d1.prepare(
-        "SELECT date(datetime(eaten_at, '-3 hours')) AS d, SUM(calories) AS kcal, SUM(protein_g) AS prot FROM meals WHERE eaten_at >= ? GROUP BY d",
+        `SELECT date(datetime(eaten_at, '-3 hours')) AS d,
+                SUM(calories) AS kcal,
+                SUM(protein_g) AS prot,
+                SUM(CASE WHEN COALESCE(calories,0) > 0
+                          AND CAST(strftime('%H', eaten_at) AS INTEGER) BETWEEN 11 AND 15
+                         THEN 1 ELSE 0 END) AS lunch_count,
+                SUM(CASE WHEN COALESCE(calories,0) > 0
+                          AND CAST(strftime('%H', eaten_at) AS INTEGER) BETWEEN 18 AND 22
+                         THEN 1 ELSE 0 END) AS dinner_count,
+                SUM(CASE WHEN health_score IS NOT NULL THEN health_score * COALESCE(calories,1) ELSE 0 END) AS hs_w,
+                SUM(CASE WHEN health_score IS NOT NULL THEN COALESCE(calories,1) ELSE 0 END) AS hs_d,
+                COUNT(CASE WHEN health_score IS NOT NULL THEN 1 END) AS hs_n
+           FROM meals WHERE eaten_at >= ? GROUP BY d`,
       ).bind(sinceSql).all(),
       db.d1.prepare("SELECT date(datetime(measured_at, '-3 hours')) AS d, weight_kg, body_fat_pct FROM body_log WHERE measured_at >= ? ORDER BY measured_at ASC").bind(sinceSql).all(),
       db.d1.prepare("SELECT date AS d, calories_burned, steps FROM daily_summary WHERE date >= date('now', ?)").bind(`-${n} days`).all(),
@@ -567,13 +743,20 @@ async function handle(req, env, ctx) {
       const kcal = Math.round(m?.kcal || 0);
       const prot = Math.round(m?.prot || 0);
       const burned = Math.round(ds?.calories_burned || 0);
-      // Semáforo
+      // Semáforo: solo si tenemos comida + cena registradas; si no, gris (incompleto).
+      // Criterio: media ponderada de health_score (1-5) de las comidas con score.
+      // ≥4.0 verde · ≥3.0 amarillo · <3.0 rojo. Si ninguna comida tiene score → gris.
+      const lunchN = Number(m?.lunch_count || 0);
+      const dinnerN = Number(m?.dinner_count || 0);
+      const hasMain = lunchN > 0 && dinnerN > 0;
+      const hsW = Number(m?.hs_w || 0);
+      const hsD = Number(m?.hs_d || 0);
+      const hsN = Number(m?.hs_n || 0);
+      const healthAvg = hsD > 0 ? hsW / hsD : null;
       let rating = 'gray';
-      if (kcal > 0) {
-        const kdiff = Math.abs(kcal - targetKcal) / targetKcal;
-        const pdiff = prot / targetProt;
-        if (kdiff < 0.10 && pdiff >= 0.90) rating = 'green';
-        else if (kdiff < 0.25 && pdiff >= 0.70) rating = 'yellow';
+      if (hasMain && hsN > 0 && healthAvg != null) {
+        if (healthAvg >= 4.0) rating = 'green';
+        else if (healthAvg >= 3.0) rating = 'yellow';
         else rating = 'red';
       }
       days.push({
@@ -586,6 +769,10 @@ async function handle(req, env, ctx) {
         weight_kg: b?.weight_kg ?? null,
         body_fat_pct: b?.body_fat_pct ?? null,
         rating,
+        has_main_meals: hasMain,
+        lunch_count: lunchN,
+        dinner_count: dinnerN,
+        health_avg: healthAvg != null ? Math.round(healthAvg * 10) / 10 : null,
       });
     }
     return json({ days, target_kcal: targetKcal, target_protein_g: targetProt }, 200, cors(env, req));
@@ -726,6 +913,20 @@ async function handle(req, env, ctx) {
   }
 
   // Últimos pesos por exercise_key — para precargar el peso real anterior en cada serie
+  // Estado muscular: -5 (perdiendo) a +5 (construyendo) por grupo, basado en
+  // series ponderadas de los últimos 21 días. Se recalcula on-demand (cheap).
+  if (p === '/api/gym/muscle-state' && method === 'GET') {
+    const { computeMuscleState } = await import('./muscle-state.js');
+    const { results } = await db.d1.prepare(
+      `SELECT exercise_key, exercise_name, completed_at, reps_done, weight_kg
+         FROM gym_set
+        WHERE completed_at >= datetime('now', '-21 days')
+        ORDER BY completed_at DESC`,
+    ).all();
+    const muscles = computeMuscleState(results || []);
+    return json({ muscles, computed_at: new Date().toISOString() }, 200, cors(env, req));
+  }
+
   if (p === '/api/gym/last-weights' && method === 'GET') {
     const { results } = await db.d1.prepare(
       `SELECT exercise_key, weight_kg, completed_at FROM gym_set
@@ -1483,6 +1684,127 @@ Dame UNA alternativa.`;
   if (p.startsWith('/api/cycling/segments/') && p.endsWith('/attempts') && method === 'GET') {
     const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     return json({ attempts: await cyc.listSegmentAttempts(id) }, 200, cors(env, req));
+  }
+  // Readiness para arrancar una ruta de bici: 3 semáforos (músculo, nutrición, clima).
+  // - músculo + nutrición → LLM con contexto de entrenos 7d + comidas 12h
+  // - clima → Open-Meteo (temp ahora + +2h + precip), evaluación determinista
+  // El frontend hace caché 30 min en localStorage; este endpoint computa fresh siempre.
+  if (p === '/api/cycling/readiness' && method === 'POST') {
+    const body = await req.json().catch(() => ({}));
+    let lat = Number(body.lat), lng = Number(body.lng);
+    // Fallback: usa start_lat/start_lng de la última sesión si el cliente no envía
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      const lastTp = await db.d1.prepare(
+        `SELECT lat, lng FROM cycling_trackpoint
+          WHERE session_id IN (SELECT id FROM cycling_session ORDER BY started_at DESC LIMIT 1)
+          ORDER BY ts ASC LIMIT 1`,
+      ).first().catch(() => null);
+      if (lastTp) { lat = lastTp.lat; lng = lastTp.lng; }
+    }
+
+    const since7d = new Date(Date.now() - 7 * 86400000).toISOString();
+    const since12h = new Date(Date.now() - 12 * 3600000).toISOString();
+    const [cycRes, mealRes, last5Res] = await Promise.all([
+      db.d1.prepare(
+        `SELECT started_at, duration_sec, distance_km, avg_hr, max_hr, avg_speed_kmh
+           FROM cycling_session
+          WHERE started_at >= ? AND status = 'done'
+          ORDER BY started_at DESC LIMIT 10`,
+      ).bind(since7d).all(),
+      db.d1.prepare(
+        `SELECT eaten_at, description, calories, health_score
+           FROM meals
+          WHERE eaten_at >= ?
+          ORDER BY eaten_at DESC LIMIT 12`,
+      ).bind(since12h).all(),
+      // Últimas 5 rutas (cualquier antigüedad) para estimar duración típica
+      db.d1.prepare(
+        `SELECT duration_sec FROM cycling_session
+          WHERE status = 'done' AND duration_sec > 600
+          ORDER BY started_at DESC LIMIT 5`,
+      ).all(),
+    ]);
+    // Duración media de las últimas 5 rutas (horas). Default 2h si no hay histórico.
+    const last5 = (last5Res.results || []).map((r) => Number(r.duration_sec) || 0).filter((x) => x > 0);
+    const avgDurationHours = last5.length
+      ? (last5.reduce((a, b) => a + b, 0) / last5.length) / 3600
+      : 2;
+    const cyclingHistory = (cycRes.results || []).map((s) => ({
+      hace_horas: Math.round((Date.now() - new Date(s.started_at + 'Z').getTime()) / 3600000),
+      km: Math.round((s.distance_km || 0) * 10) / 10,
+      min: Math.round((s.duration_sec || 0) / 60),
+      hr_media: s.avg_hr || null,
+      vel_media: s.avg_speed_kmh || null,
+    }));
+    const meals = (mealRes.results || []).map((m) => ({
+      hace_min: Math.round((Date.now() - new Date(m.eaten_at + 'Z').getTime()) / 60000),
+      desc: m.description,
+      kcal: Math.round(m.calories || 0),
+    }));
+
+    // Weather durante la ventana esperada de la ruta (no solo "ahora")
+    const weatherP = (Number.isFinite(lat) && Number.isFinite(lng))
+      ? fetchReadinessWeather(lat, lng, avgDurationHours).catch(() => null)
+      : Promise.resolve(null);
+
+    // LLM
+    const profile = await db.getProfile();
+    const llmP = evaluateReadinessLLM(profile, { cyclingHistory, meals }, env).catch((e) => {
+      console.warn('readiness LLM', e);
+      return null;
+    });
+
+    const [weather, llm] = await Promise.all([weatherP, llmP]);
+
+    return json({
+      computed_at: new Date().toISOString(),
+      muscle: llm?.muscle || { level: 'gray', label: 'Sin datos' },
+      nutrition: llm?.nutrition || { level: 'gray', label: 'Sin datos' },
+      weather: weather || { level: 'gray', label: 'Sin datos' },
+      avg_duration_hours: Math.round(avgDurationHours * 10) / 10,
+    }, 200, cors(env, req));
+  }
+
+  // Datos para el modo Ghost en sesión: segmento + attempts + polyline real del PR.
+  // El polyline del PR se usa como trazado canónico del segmento (sus curvas reales).
+  if (p.startsWith('/api/cycling/segments/') && p.endsWith('/ghost') && method === 'GET') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
+    const segment = await cyc.getSegment(id);
+    if (!segment) return json({ error: 'no existe' }, 404, cors(env, req));
+    const { results: attempts } = await env.DB.prepare(
+      `SELECT a.id, a.session_id, a.started_at, a.ended_at, a.time_sec, a.avg_hr, a.max_hr,
+              a.avg_speed_kmh, a.max_speed_kmh, a.is_pr, s.name AS session_name, s.started_at AS session_started_at
+         FROM cycling_segment_attempt a
+         LEFT JOIN cycling_session s ON s.id = a.session_id
+        WHERE a.segment_id = ? AND a.time_sec IS NOT NULL AND a.time_sec > 0
+        ORDER BY a.time_sec ASC LIMIT 50`,
+    ).bind(id).all();
+    if (segment.polyline && typeof segment.polyline === 'string') {
+      try { segment.polyline = JSON.parse(segment.polyline); } catch {}
+    }
+    // Polyline real del PR: extrae trackpoints entre started_at y ended_at del attempt PR.
+    // Muestrea ~120 puntos para que sea ligero en el wire (~3-5KB JSON).
+    let pr_polyline = null;
+    const prAttempt = (attempts || []).find((a) => a.is_pr) || (attempts || [])[0];
+    if (prAttempt) {
+      const { results: tps } = await env.DB.prepare(
+        `SELECT lat, lng FROM cycling_trackpoint
+          WHERE session_id = ? AND ts >= ? AND ts <= ?
+          ORDER BY ts ASC`,
+      ).bind(prAttempt.session_id, prAttempt.started_at, prAttempt.ended_at).all();
+      if (tps && tps.length > 1) {
+        const step = Math.max(1, Math.floor(tps.length / 120));
+        const sampled = [];
+        for (let i = 0; i < tps.length; i += step) sampled.push([tps[i].lat, tps[i].lng]);
+        // Asegúrate de incluir el último
+        const last = tps[tps.length - 1];
+        if (sampled[sampled.length - 1][0] !== last.lat || sampled[sampled.length - 1][1] !== last.lng) {
+          sampled.push([last.lat, last.lng]);
+        }
+        pr_polyline = sampled;
+      }
+    }
+    return json({ segment, attempts: attempts || [], pr_polyline }, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/segments/') && method === 'PATCH') {
     const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
