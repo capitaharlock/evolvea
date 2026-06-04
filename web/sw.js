@@ -1,6 +1,6 @@
 // Service Worker — network-first con fallback a cache. Evita servir versiones viejas.
 
-const CACHE = 'evolvea-v115';
+const CACHE = 'evolvea-v116';
 
 self.addEventListener('install', (e) => { self.skipWaiting(); });
 

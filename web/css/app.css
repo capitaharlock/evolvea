@@ -4544,3 +4544,17 @@ details ul { padding-left: 16px; }
   .coach-camera-fallback { aspect-ratio: 16 / 10; max-height: 60vh; }
   .home-coach-tile { max-width: 460px; }
 }
+
+/* ── Login / signup (multiusuario) ── */
+.login-view { display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-height: 80vh; padding: 24px; gap: 8px; }
+.login-form { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 340px; margin-top: 12px; }
+.login-form input { padding: 14px 16px; font-size: 16px; border: 1px solid var(--border, #333);
+  border-radius: 12px; background: var(--card, #1a1a1a); color: inherit; width: 100%; }
+.login-form .btn-primary { padding: 14px; font-size: 16px; font-weight: 600; border: none;
+  border-radius: 12px; background: var(--accent, #4ade80); color: #06210f; cursor: pointer; }
+.login-form .btn-primary:disabled { opacity: .6; cursor: default; }
+.login-error { color: #f87171; font-size: 14px; margin: 0; text-align: center; }
+.login-toggle { margin-top: 14px; background: none; border: none; color: var(--accent, #4ade80);
+  cursor: pointer; font-size: 14px; }
+.login-legacy { margin-top: 4px; background: none; border: none; cursor: pointer; font-size: 12px; }

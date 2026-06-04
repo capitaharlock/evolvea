@@ -25,6 +25,32 @@
 
   <main class="screen">
 
+    <!-- LOGIN / SIGNUP (multiusuario) -->
+    <section x-show="view === 'login'" class="view login-view" x-cloak>
+      <div class="onboard-hero">
+        <div class="onboard-logo" aria-hidden="true">💪</div>
+        <h1 class="onboard-title">Evolvea</h1>
+        <p class="onboard-sub muted" x-text="auth.mode === 'login' ? 'Inicia sesión para continuar' : 'Crea tu cuenta'"></p>
+      </div>
+      <form class="login-form" @submit.prevent="auth.mode === 'login' ? doLogin() : doSignup()">
+        <input type="email" inputmode="email" autocomplete="email" placeholder="Email"
+               x-model="auth.email" :disabled="auth.busy" required>
+        <input type="password" autocomplete="current-password" placeholder="Contraseña (mín. 8)"
+               x-model="auth.password" :disabled="auth.busy" required minlength="8">
+        <input x-show="auth.mode === 'signup'" type="text" autocomplete="nickname" placeholder="Nombre (opcional)"
+               x-model="auth.displayName" :disabled="auth.busy">
+        <p class="login-error" x-show="auth.error" x-text="auth.error"></p>
+        <button type="submit" class="btn-primary" :disabled="auth.busy"
+                x-text="auth.busy ? '…' : (auth.mode === 'login' ? 'Entrar' : 'Crear cuenta')"></button>
+      </form>
+      <button type="button" class="login-toggle" :disabled="auth.busy"
+              @click="auth.mode = (auth.mode === 'login' ? 'signup' : 'login'); auth.error = ''"
+              x-text="auth.mode === 'login' ? '¿No tienes cuenta? Crear una' : '¿Ya tienes cuenta? Entrar'"></button>
+      <button type="button" class="login-legacy muted" :disabled="auth.busy" @click="useLegacyToken()">
+        Entrar como usuario legado (token)
+      </button>
+    </section>
+
     <!-- ONBOARDING (primera vez) -->
     <section x-show="view === 'onboarding'" class="view onboarding-view" x-cloak>
       <div class="onboard-hero">
@@ -2701,8 +2727,11 @@
       <header class="topbar">
         <button class="link-btn" @click="view = 'home'">←</button>
         <h2>Ajustes</h2>
-        <span style="width:40px"></span>
+        <button class="link-btn" @click="doLogout()" title="Cerrar sesión"
+                x-show="auth.user">Salir</button>
       </header>
+      <p class="muted" style="padding:0 16px" x-show="auth.user"
+         x-text="'Sesión: ' + (auth.user?.email || auth.user?.display_name || 'usuario')"></p>
 
       <!-- Selector móvil (solo <960px) -->
       <select class="settings-mobile-nav" x-model="settingsSection">
@@ -2986,7 +3015,7 @@
     </section>
 
     <!-- TABS — siempre llevan al inicio de la sección, sin importar el subview activo -->
-    <nav class="tabs">
+    <nav class="tabs" x-show="view !== 'login' && view !== 'onboarding'" x-cloak>
       <button :class="{active: view === 'home'}" @click="goToTab('home')">
         <svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
         <div class="tab-lbl">Hoy</div>

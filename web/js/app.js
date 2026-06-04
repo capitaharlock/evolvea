@@ -1,7 +1,7 @@
 // Alpine root. 3 tabs: home, camera, weight. Settings detrás del ⚙.
 
 import { cache, cycLocalDB } from '/js/db.js';
-import { makeApi, getToken, setToken } from '/js/api.js';
+import { makeApi, getToken, setToken, clearToken } from '/js/api.js';
 import { registerSW } from '/js/push.js';
 import { cyclingApi, haversineKm, hrZonePosition, hrZoneStatus, defaultHrZones } from '/js/cycling.js';
 import { detectGap, reconstructGap, findGaps, reconstructSessionGaps, GAP_THRESHOLD_SEC } from '/js/gap-recovery.js';
@@ -160,6 +160,8 @@ function appComponent() {
     appVersion: (typeof window !== 'undefined' && window.APP_VERSION) || { version: 'dev', builtAt: new Date().toISOString() },
     view: 'home',
     loaded: false,
+    // Auth multiusuario: si no hay sesión válida, view='login' bloquea la app.
+    auth: { user: null, mode: 'login', email: '', password: '', displayName: '', error: '', busy: false },
     // Tick reactivo cada segundo (ver init). Permite que los getters dependientes
     // del reloj (banner de actividad activa en Home) se actualicen sin tener que
     // mantener intervalos por componente.
@@ -446,7 +448,18 @@ function appComponent() {
     async init() {
       try {
         registerSW().catch(() => {});
-        if (!getToken()) setToken(PRECONFIG_TOKEN);
+        // Multiusuario: valida la sesión. Sin token o token inválido → pantalla login.
+        // Si la app pierde la sesión en cualquier momento (401), api.js emite este evento.
+        window.addEventListener('auth:unauthorized', () => {
+          this.auth.user = null;
+          this.view = 'login';
+        });
+        const ok = await this._checkSession();
+        if (!ok) {
+          this.view = 'login';
+          this.loaded = true;
+          return; // no cargamos datos hasta autenticar
+        }
         try { await api.health(); } catch {}
         this.loadExerciseImages().catch(() => {});
         await this.loadAll();
@@ -505,6 +518,74 @@ function appComponent() {
         console.error('init crashed', e);
         this.loaded = true;
       }
+    },
+
+    // ── AUTH (multiusuario) ──
+    // Valida el token actual contra /api/auth/me. Devuelve true si hay sesión.
+    async _checkSession() {
+      if (!getToken()) return false;
+      try {
+        const me = await api.me();
+        this.auth.user = me;
+        return true;
+      } catch {
+        clearToken();
+        return false;
+      }
+    },
+    async _afterAuth(res) {
+      // Tras login/signup: guarda token, carga datos y entra en la app.
+      setToken(res.token);
+      this.auth.user = res.user;
+      this.auth.password = '';
+      this.auth.error = '';
+      this.loaded = false;
+      try { await api.health(); } catch {}
+      this.loadExerciseImages().catch(() => {});
+      await this.loadAll();
+      this.loaded = true;
+      this.view = localStorage.getItem('permissionsAsked') ? 'home' : 'onboarding';
+    },
+    async doLogin() {
+      const email = (this.auth.email || '').trim();
+      const pw = this.auth.password || '';
+      if (!email || !pw) { this.auth.error = 'Email y contraseña'; return; }
+      this.auth.busy = true; this.auth.error = '';
+      try {
+        const res = await api.login(email, pw);
+        await this._afterAuth(res);
+      } catch (e) {
+        this.auth.error = e.message || 'No se pudo iniciar sesión';
+      } finally { this.auth.busy = false; }
+    },
+    async doSignup() {
+      const email = (this.auth.email || '').trim();
+      const pw = this.auth.password || '';
+      if (!email || pw.length < 8) { this.auth.error = 'Email válido y contraseña ≥ 8 caracteres'; return; }
+      this.auth.busy = true; this.auth.error = '';
+      try {
+        const res = await api.signup(email, pw, (this.auth.displayName || '').trim() || undefined);
+        await this._afterAuth(res);
+      } catch (e) {
+        this.auth.error = e.message || 'No se pudo crear la cuenta';
+      } finally { this.auth.busy = false; }
+    },
+    async doLogout() {
+      try { await api.logout(); } catch {}
+      clearToken();
+      this.auth.user = null;
+      this.auth.email = ''; this.auth.password = '';
+      this.view = 'login';
+    },
+    // Acceso rápido como usuario legado (token preconfigurado → usuario id=1).
+    // Útil en local/single-machine para no perder acceso a los datos previos.
+    async useLegacyToken() {
+      this.auth.busy = true; this.auth.error = '';
+      setToken(PRECONFIG_TOKEN);
+      const ok = await this._checkSession();
+      if (ok) { await this._afterAuth({ token: PRECONFIG_TOKEN, user: this.auth.user }); }
+      else { clearToken(); this.auth.error = 'Token legado no válido en este servidor'; }
+      this.auth.busy = false;
     },
 
     // ── ROUTER (hash-based) ──

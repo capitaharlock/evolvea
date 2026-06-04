@@ -15,11 +15,21 @@ export function makeApi(baseUrl) {
     const text = await res.text();
     let body;
     try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      // Sesión inválida/caducada: limpia y avisa a la app para mostrar login.
+      clearToken();
+      window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+    }
     if (!res.ok) throw new Error(typeof body === 'string' ? body : (body?.error || res.statusText));
     return body;
   }
   return {
     health: () => call('/api/health'),
+    // Auth multiusuario
+    signup: (email, password, display_name) => call('/api/auth/signup', { method: 'POST', body: JSON.stringify({ email, password, display_name }) }),
+    login: (email, password) => call('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+    logout: () => call('/api/auth/logout', { method: 'POST' }),
+    me: () => call('/api/auth/me'),
     getProfile: () => call('/api/profile'),
     saveProfile: (p) => call('/api/profile', { method: 'POST', body: JSON.stringify(p) }),
     saveGarminCreds: (email, password) => call('/api/garmin/credentials', { method: 'POST', body: JSON.stringify({ email, password }) }),
