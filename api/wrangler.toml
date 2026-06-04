@@ -4,10 +4,10 @@ compatibility_date = "2025-04-01"
 compatibility_flags = ["nodejs_compat"]
 
 [triggers]
-# Cada 30 min, 24/7. Con tokens cacheados es solo 1-2 llamadas HTTP a Garmin (no SSO).
-# Temporalmente sin cron mientras el worker viejo rjj-trainer-api siga vivo (límite cuenta = 5 crons).
-# Cuando borres el viejo, restaura: crons = ["*/30 * * * *"]
-crons = []
+# Cada 30 min, 24/7. El handler scheduled() itera sobre todos los usuarios y
+# sincroniza Garmin Connect + coach check de cada uno con sus credenciales.
+# Con tokens OAuth cacheados son 1-2 llamadas HTTP a Garmin por usuario (no SSO).
+crons = ["*/30 * * * *"]
 
 [observability]
 enabled = true
