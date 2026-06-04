@@ -92,8 +92,9 @@ function slugifyExercise(name) {
 const RL_WINDOW_MS = 60_000;
 const RL_LIMITS = {
   unauth: 10,     // sin Authorization válido — peticiones por IP por minuto
-  llm: 30,        // endpoints que cuestan dinero (LLM, vision)
-  default: 200,   // resto
+  auth: 12,       // login/signup por IP — anti-bruteforce de credenciales
+  llm: 30,        // endpoints que cuestan dinero (LLM, vision) — por usuario post-auth
+  default: 200,   // resto — por usuario post-auth
 };
 const _rlStore = new Map();
 
@@ -355,7 +356,7 @@ async function handle(req, env, ctx) {
 
   // ── Auth pública (signup/login): sin sesión previa, rate-limit por IP ──────
   if (p === '/api/auth/signup' && method === 'POST') {
-    const rl = checkRateLimit(req, 'unauth');
+    const rl = checkRateLimit(req, 'auth');
     if (!rl.ok) return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
     const b = await safeBody(req); if (!b) return json({ error: 'json inválido' }, 400, cors(env, req));
     const email = normalizeEmail(b.email);
@@ -372,7 +373,7 @@ async function handle(req, env, ctx) {
     return json({ token, user: { id: user.id, email, display_name: user.display_name } }, 200, cors(env, req));
   }
   if (p === '/api/auth/login' && method === 'POST') {
-    const rl = checkRateLimit(req, 'unauth');
+    const rl = checkRateLimit(req, 'auth');
     if (!rl.ok) return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
     const b = await safeBody(req); if (!b) return json({ error: 'json inválido' }, 400, cors(env, req));
     const email = normalizeEmail(b.email);
