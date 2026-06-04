@@ -1921,8 +1921,21 @@ export default {
 
   async scheduled(event, env, ctx) {
     if (!env.DB) return;
-    const db = new DB(env.DB);
-    try { await syncGarmin(env, db); } catch (e) { console.warn('garmin', e.message); }
-    try { await runCoachCheck(env, db); } catch (e) { console.warn('coach', e.message); }
+    // Multiusuario: ejecuta garmin sync + coach check para CADA usuario, con su
+    // propio contexto (db.userId) y credenciales. Limpia sesiones caducadas.
+    const root = new DB(env.DB);
+    try { await root.deleteExpiredSessions(); } catch (e) { console.warn('session cleanup', e.message); }
+    let users = [];
+    try {
+      const { results } = await env.DB.prepare('SELECT id FROM users').all();
+      users = (results || []).map((u) => u.id);
+    } catch (e) { console.warn('users list', e.message); }
+    // Fallback: BD aún sin tabla users (pre-migración) → usuario legado id=1.
+    if (!users.length) users = [1];
+    for (const uid of users) {
+      const db = new DB(env.DB, uid);
+      try { await syncGarmin(env, db); } catch (e) { console.warn(`garmin u${uid}`, e.message); }
+      try { await runCoachCheck(env, db); } catch (e) { console.warn(`coach u${uid}`, e.message); }
+    }
   },
 };
