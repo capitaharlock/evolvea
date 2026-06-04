@@ -2,6 +2,7 @@
 
 import { DB, toSqliteDate } from './db.js';
 import { encrypt } from './crypto.js';
+import { hashPassword, verifyPassword, newSessionToken, normalizeEmail, isValidEmail } from './auth.js';
 import { syncGarmin, garminCreateStrengthActivity, garminUpdateActivity } from './garmin.js';
 import { CyclingDB } from './cycling.js';
 import { generatePlan, getPlan } from './pt-engine.js';
@@ -96,15 +97,18 @@ const RL_LIMITS = {
 };
 const _rlStore = new Map();
 
-function rateLimitKey(req, scope) {
+function rateLimitKey(req, scope, userId) {
+  // Post-auth acotamos por usuario (un usuario abusivo no consume el cupo de otro);
+  // pre-auth (userId null) caemos a la IP.
+  if (userId != null) return `${scope}:u${userId}`;
   const ip = req.headers.get('CF-Connecting-IP')
           || req.headers.get('X-Forwarded-For')?.split(',')[0]?.trim()
           || 'unknown';
   return `${scope}:${ip}`;
 }
-function checkRateLimit(req, scope) {
+function checkRateLimit(req, scope, userId = null) {
   const limit = RL_LIMITS[scope] ?? RL_LIMITS.default;
-  const key = rateLimitKey(req, scope);
+  const key = rateLimitKey(req, scope, userId);
   const now = Date.now();
   let entry = _rlStore.get(key);
   if (!entry || now - entry.windowStart > RL_WINDOW_MS) {
@@ -130,11 +134,26 @@ function isLlmEndpoint(p) {
       || p === '/api/nutrition/evaluate';
 }
 
-function authed(req, env) {
+function bearerToken(req) {
   const h = req.headers.get('Authorization');
-  if (!h?.startsWith('Bearer ')) return false;
-  return h.slice(7) === env.ACCESS_TOKEN;
+  return h?.startsWith('Bearer ') ? h.slice(7) : null;
 }
+
+// Resuelve el usuario autenticado a partir del token Bearer.
+// - El ACCESS_TOKEN legado mapea al usuario id=1 (datos previos a multiusuario),
+//   para no romper el cliente existente durante la migración.
+// - El resto son tokens de sesión opacos (tabla sessions).
+// Devuelve la fila users o null.
+async function resolveUser(req, env, db) {
+  const tok = bearerToken(req);
+  if (!tok) return null;
+  if (env.ACCESS_TOKEN && tok === env.ACCESS_TOKEN) {
+    return (await db.getUserById(1)) || { id: 1, display_name: 'crack', email: null };
+  }
+  return await db.getUserBySession(tok);
+}
+
+const SESSION_TTL_DAYS = 30;
 
 // Día lógico empieza a las 03:00. Si son las 02:30 todavía es "ayer".
 const logicalDayStartISO = () => {
@@ -331,26 +350,68 @@ async function handle(req, env, ctx) {
   if (method === 'OPTIONS') return new Response(null, { headers: cors(env, req) });
   if (p === '/api/health') return json({ ok: true }, 200, cors(env, req));
 
-  // Rate limit pre-auth: protege contra bruteforce del bearer y floods al worker.
-  if (!authed(req, env)) {
+  if (!env.DB) return json({ error: 'D1 binding "DB" no configurado' }, 500, cors(env, req));
+  const db = new DB(env.DB);
+
+  // ── Auth pública (signup/login): sin sesión previa, rate-limit por IP ──────
+  if (p === '/api/auth/signup' && method === 'POST') {
     const rl = checkRateLimit(req, 'unauth');
-    if (!rl.ok) {
-      return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
-    }
-    return json({ error: 'unauthorized' }, 401, cors(env, req));
+    if (!rl.ok) return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
+    const b = await safeBody(req); if (!b) return json({ error: 'json inválido' }, 400, cors(env, req));
+    const email = normalizeEmail(b.email);
+    const password = String(b.password || '');
+    if (!isValidEmail(email)) return json({ error: 'email inválido' }, 400, cors(env, req));
+    if (password.length < 8) return json({ error: 'la contraseña debe tener al menos 8 caracteres' }, 400, cors(env, req));
+    if (await db.getUserByEmail(email)) return json({ error: 'ese email ya está registrado' }, 409, cors(env, req));
+    const user = await db.createUser(email, b.display_name || null, await hashPassword(password));
+    // Crea su fila de profile (multiusuario: una por user_id)
+    await db.d1.prepare('INSERT OR IGNORE INTO profile (user_id, display_name) VALUES (?, ?)')
+      .bind(user.id, b.display_name || 'crack').run().catch(() => {});
+    const token = newSessionToken();
+    await db.createSession(token, user.id, new Date(Date.now() + SESSION_TTL_DAYS * 86400000).toISOString());
+    return json({ token, user: { id: user.id, email, display_name: user.display_name } }, 200, cors(env, req));
+  }
+  if (p === '/api/auth/login' && method === 'POST') {
+    const rl = checkRateLimit(req, 'unauth');
+    if (!rl.ok) return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
+    const b = await safeBody(req); if (!b) return json({ error: 'json inválido' }, 400, cors(env, req));
+    const email = normalizeEmail(b.email);
+    const user = await db.getUserByEmail(email);
+    // Verifica siempre (aunque no exista el user) para no filtrar qué emails existen.
+    const ok = user ? await verifyPassword(String(b.password || ''), user.password_hash) : await verifyPassword('x', 'pbkdf2$1$AAAA$AAAA');
+    if (!user || !ok) return json({ error: 'credenciales inválidas' }, 401, cors(env, req));
+    const token = newSessionToken();
+    await db.createSession(token, user.id, new Date(Date.now() + SESSION_TTL_DAYS * 86400000).toISOString());
+    await db.touchLogin(user.id);
+    return json({ token, user: { id: user.id, email: user.email, display_name: user.display_name } }, 200, cors(env, req));
   }
 
-  // Rate limit post-auth: cap endpoints LLM (caros) separadamente del resto.
+  // ── Resolución de usuario para el resto de endpoints ──────────────────────
+  const user = await resolveUser(req, env, db);
+  if (!user) {
+    const rl = checkRateLimit(req, 'unauth');
+    if (!rl.ok) return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
+    return json({ error: 'unauthorized' }, 401, cors(env, req));
+  }
+  db.userId = user.id;
+
+  // Rate limit post-auth: por usuario, y cap aparte para endpoints LLM (caros).
   {
     const scope = isLlmEndpoint(p) ? 'llm' : 'default';
-    const rl = checkRateLimit(req, scope);
+    const rl = checkRateLimit(req, scope, user.id);
     if (!rl.ok) {
       return json({ error: 'too many requests', scope }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
     }
   }
 
-  if (!env.DB) return json({ error: 'D1 binding "DB" no configurado' }, 500, cors(env, req));
-  const db = new DB(env.DB);
+  if (p === '/api/auth/me' && method === 'GET') {
+    return json({ id: user.id, email: user.email, display_name: user.display_name }, 200, cors(env, req));
+  }
+  if (p === '/api/auth/logout' && method === 'POST') {
+    const tok = bearerToken(req);
+    if (tok && tok !== env.ACCESS_TOKEN) await db.deleteSession(tok);
+    return json({ ok: true }, 200, cors(env, req));
+  }
 
   // --- Profile ---
   if (p === '/api/profile' && method === 'GET') {

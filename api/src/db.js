@@ -12,7 +12,43 @@ export function toSqliteDate(iso) {
 }
 
 export class DB {
-  constructor(binding) { this.d1 = binding; }
+  // userId acota TODAS las queries de datos al usuario autenticado (multiusuario).
+  // Se puede pasar en el constructor o asignar tras resolver la sesión (db.userId = …).
+  constructor(binding, userId = null) { this.d1 = binding; this.userId = userId; }
+
+  // ── Auth (tablas globales: users + sessions, NO se acotan por userId) ──────
+  async getUserById(id) {
+    return this.d1.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+  }
+  async getUserByEmail(email) {
+    return this.d1.prepare('SELECT * FROM users WHERE email = ?').bind(email).first();
+  }
+  async createUser(email, displayName, passwordHash) {
+    return this.d1.prepare(
+      `INSERT INTO users (email, display_name, password_hash) VALUES (?, ?, ?) RETURNING *`,
+    ).bind(email, displayName || null, passwordHash).first();
+  }
+  async touchLogin(userId) {
+    await this.d1.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").bind(userId).run();
+  }
+  async createSession(token, userId, expiresAtIso) {
+    await this.d1.prepare(
+      'INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)',
+    ).bind(token, userId, toSqliteDate(expiresAtIso)).run();
+  }
+  // Devuelve la fila users de un token de sesión vigente (o null si caducó/no existe).
+  async getUserBySession(token) {
+    return this.d1.prepare(
+      `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token = ? AND s.expires_at > datetime('now')`,
+    ).bind(token).first();
+  }
+  async deleteSession(token) {
+    await this.d1.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+  }
+  async deleteExpiredSessions() {
+    await this.d1.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')").run();
+  }
 
   async getProfile() {
     const r = await this.d1.prepare('SELECT * FROM profile WHERE id = 1').first();

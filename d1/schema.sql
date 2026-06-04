@@ -6,6 +6,28 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT
 );
 
+-- ============================================================
+-- AUTH multiusuario (M1). users + sessions.
+-- El usuario id=1 es el legado (datos previos a la migración multiusuario).
+-- ============================================================
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT UNIQUE NOT NULL,
+  display_name TEXT,
+  password_hash TEXT NOT NULL,           -- pbkdf2$iters$saltB64$hashB64
+  created_at TEXT DEFAULT (datetime('now')),
+  last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,                 -- token opaco base64url
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now')),
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions(expires_at);
+
 -- Perfil + objetivos (1 fila, id=1)
 CREATE TABLE IF NOT EXISTS profile (
   id INTEGER PRIMARY KEY CHECK (id = 1),
