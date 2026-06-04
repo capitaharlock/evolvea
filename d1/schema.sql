@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS profile (
   nutrition_provider TEXT DEFAULT 'openrouter',
   nutrition_model TEXT DEFAULT 'deepseek/deepseek-chat',
   nutrition_api_key TEXT,                     -- si null, reusa llm_api_key o entorno
+  vision_provider TEXT,
+  vision_model TEXT,
+  current_version_id INTEGER,                  -- versión activa del programa de gym
   checkin_start_hour INTEGER DEFAULT 8,
   checkin_end_hour INTEGER DEFAULT 23,
   checkin_interval_min INTEGER DEFAULT 45,
@@ -166,10 +169,23 @@ CREATE TABLE IF NOT EXISTS gym_user_program (
   program_key TEXT NOT NULL,
   started_at TEXT DEFAULT (datetime('now')),
   current_day_index INTEGER DEFAULT 0,
+  current_version_id INTEGER,
   equipment_text TEXT,
   customized_json TEXT,
   profile_snapshot TEXT
 );
+
+-- Versiones del programa de gym (snapshots json), por usuario.
+CREATE TABLE IF NOT EXISTS gym_program_version (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id),
+  program_key TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  json_snapshot TEXT,
+  reason TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS gym_program_version_user_idx ON gym_program_version(user_id, program_key, version);
 
 CREATE TABLE IF NOT EXISTS gym_session (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,6 +193,8 @@ CREATE TABLE IF NOT EXISTS gym_session (
   program_key TEXT NOT NULL,
   day_key TEXT NOT NULL,
   day_index INTEGER,
+  program_version_id INTEGER,
+  garmin_activity_id TEXT,
   started_at TEXT NOT NULL DEFAULT (datetime('now')),
   ended_at TEXT,
   status TEXT DEFAULT 'active',

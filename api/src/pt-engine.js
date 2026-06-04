@@ -58,9 +58,9 @@ export async function buildContext(env, db) {
     `SELECT day_key, date(started_at) AS date, status,
             CAST((julianday(COALESCE(ended_at, datetime('now'))) - julianday(started_at)) * 86400 AS INTEGER) AS duration_sec
      FROM gym_session
-     WHERE status IN ('done','partial')
+     WHERE user_id = ? AND status IN ('done','partial')
      ORDER BY started_at DESC LIMIT 10`,
-  ).all();
+  ).bind(db.userId).all();
 
   // Grupos prohibidos hoy: entrenados hace ≤2 días (incluye familia)
   const forbidden = new Set();
@@ -83,17 +83,17 @@ export async function buildContext(env, db) {
   const { results: cycSessions } = await db.d1.prepare(
     `SELECT date(started_at) AS date, distance_km, duration_sec
      FROM cycling_session
-     WHERE status='done'
+     WHERE user_id = ? AND status='done'
      ORDER BY started_at DESC LIMIT 7`,
-  ).all();
+  ).bind(db.userId).all();
 
   const { results: weights } = await db.d1.prepare(
-    "SELECT date(measured_at) AS date, weight_kg FROM body_log WHERE weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 7",
-  ).all();
+    "SELECT date(measured_at) AS date, weight_kg FROM body_log WHERE user_id = ? AND weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 7",
+  ).bind(db.userId).all();
 
   const { results: sleep } = await db.d1.prepare(
-    "SELECT date, sleep_minutes FROM daily_summary WHERE sleep_minutes IS NOT NULL ORDER BY date DESC LIMIT 5",
-  ).all();
+    "SELECT date, sleep_minutes FROM daily_summary WHERE user_id = ? AND sleep_minutes IS NOT NULL ORDER BY date DESC LIMIT 5",
+  ).bind(db.userId).all();
 
   let equip = {};
   try { equip = JSON.parse(profile.gym_equipment || '{}'); } catch {}
@@ -151,11 +151,11 @@ export async function generatePlan(env, db) {
   const valid = plan.filter((d) => d && d.date && d.type && /^(gym|cycling|rest)$/.test(d.type));
   for (const d of valid) {
     await db.d1.prepare(
-      `INSERT INTO pt_plan (date, type, day_key, reason, generated_at)
-       VALUES (?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(date) DO UPDATE SET
+      `INSERT INTO pt_plan (user_id, date, type, day_key, reason, generated_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, date) DO UPDATE SET
          type=excluded.type, day_key=excluded.day_key, reason=excluded.reason, generated_at=datetime('now')`,
-    ).bind(d.date, d.type, d.day_key || null, d.reason || null).run();
+    ).bind(db.userId, d.date, d.type, d.day_key || null, d.reason || null).run();
   }
   return valid;
 }
@@ -165,8 +165,8 @@ export async function getPlan(env, db, fromDate, days = 7) {
   const { results } = await db.d1.prepare(
     `SELECT date, type, day_key, reason, generated_at
      FROM pt_plan
-     WHERE date >= ?
+     WHERE user_id = ? AND date >= ?
      ORDER BY date ASC LIMIT ?`,
-  ).bind(start, days).all();
+  ).bind(db.userId, start, days).all();
   return results || [];
 }

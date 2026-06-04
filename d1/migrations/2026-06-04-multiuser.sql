@@ -7,6 +7,14 @@
 -- user_id a todas las tablas de datos y atribuir los datos existentes a id=1.
 -- profile / gym_user_program / daily_summary se recrean (cambian PK/CHECK).
 -- Idempotente en lo posible (IF NOT EXISTS / OR IGNORE).
+--
+-- ⚠️  AVISO: la BD de prod ha tenido ALTERs manuales (drift). Las secciones que
+--     RECREAN tablas (profile, gym_user_program, daily_summary) enumeran columnas
+--     explícitamente. ANTES de ejecutar en prod, verifica que no haya columnas
+--     extra que se perderían:
+--       wrangler d1 execute rjj-trainer --remote --command "PRAGMA table_info(profile)"
+--       wrangler d1 execute rjj-trainer --remote --command "PRAGMA table_info(gym_user_program)"
+--     Si aparece alguna columna no listada abajo, añádela al CREATE + INSERT antes de correr.
 -- ============================================================
 
 -- 1. AUTH ----------------------------------------------------------------
@@ -45,6 +53,7 @@ ALTER TABLE cycling_session         ADD COLUMN user_id INTEGER;
 ALTER TABLE cycling_trackpoint      ADD COLUMN user_id INTEGER;
 ALTER TABLE cycling_segment         ADD COLUMN user_id INTEGER;
 ALTER TABLE cycling_segment_attempt ADD COLUMN user_id INTEGER;
+ALTER TABLE gym_program_version     ADD COLUMN user_id INTEGER;
 
 UPDATE meals                   SET user_id = 1 WHERE user_id IS NULL;
 UPDATE workouts                SET user_id = 1 WHERE user_id IS NULL;
@@ -58,6 +67,7 @@ UPDATE cycling_session         SET user_id = 1 WHERE user_id IS NULL;
 UPDATE cycling_trackpoint      SET user_id = 1 WHERE user_id IS NULL;
 UPDATE cycling_segment         SET user_id = 1 WHERE user_id IS NULL;
 UPDATE cycling_segment_attempt SET user_id = 1 WHERE user_id IS NULL;
+UPDATE gym_program_version     SET user_id = 1 WHERE user_id IS NULL;
 
 CREATE INDEX IF NOT EXISTS meals_user_idx          ON meals (user_id, eaten_at DESC);
 CREATE INDEX IF NOT EXISTS workouts_user_idx       ON workouts (user_id, started_at DESC);
@@ -79,26 +89,26 @@ CREATE TABLE profile (
   goal TEXT DEFAULT 'gain', target_weight_kg REAL,
   llm_provider TEXT DEFAULT 'openrouter', llm_model TEXT DEFAULT 'anthropic/claude-sonnet-4.6', llm_api_key TEXT,
   nutrition_provider TEXT DEFAULT 'openrouter', nutrition_model TEXT DEFAULT 'deepseek/deepseek-chat', nutrition_api_key TEXT,
-  vision_provider TEXT, vision_model TEXT,
+  vision_provider TEXT, vision_model TEXT, current_version_id INTEGER,
   checkin_start_hour INTEGER DEFAULT 8, checkin_end_hour INTEGER DEFAULT 23, checkin_interval_min INTEGER DEFAULT 45,
   notifications_enabled INTEGER DEFAULT 1, timezone TEXT DEFAULT 'Europe/Madrid',
   push_subscription TEXT, gym_equipment TEXT, gym_preferences TEXT,
   garmin_email_enc TEXT, garmin_password_enc TEXT, garmin_last_sync_at TEXT, garmin_last_error TEXT,
-  current_version_id INTEGER,
   updated_at TEXT DEFAULT (datetime('now'))
 );
--- Copia la fila legada (id=1) como profile del usuario 1. SELECT * preserva las
--- columnas que existieran; user_id se fija a 1.
+-- Copia la fila legada (id=1) como profile del usuario 1.
 INSERT INTO profile (user_id, display_name, weight_kg, height_cm, body_fat_pct, age,
   target_calories, target_protein_g, target_carbs_g, target_fat_g, surplus_pct, protein_per_kg,
   goal, target_weight_kg, llm_provider, llm_model, llm_api_key, nutrition_provider, nutrition_model,
-  nutrition_api_key, checkin_start_hour, checkin_end_hour, checkin_interval_min, notifications_enabled,
+  nutrition_api_key, vision_provider, vision_model, current_version_id,
+  checkin_start_hour, checkin_end_hour, checkin_interval_min, notifications_enabled,
   timezone, push_subscription, gym_equipment, gym_preferences, garmin_email_enc, garmin_password_enc,
   garmin_last_sync_at, garmin_last_error, updated_at)
 SELECT 1, display_name, weight_kg, height_cm, body_fat_pct, age,
   target_calories, target_protein_g, target_carbs_g, target_fat_g, surplus_pct, protein_per_kg,
   goal, target_weight_kg, llm_provider, llm_model, llm_api_key, nutrition_provider, nutrition_model,
-  nutrition_api_key, checkin_start_hour, checkin_end_hour, checkin_interval_min, notifications_enabled,
+  nutrition_api_key, vision_provider, vision_model, current_version_id,
+  checkin_start_hour, checkin_end_hour, checkin_interval_min, notifications_enabled,
   timezone, push_subscription, gym_equipment, gym_preferences, garmin_email_enc, garmin_password_enc,
   garmin_last_sync_at, garmin_last_error, updated_at
 FROM profile_old WHERE id = 1;
@@ -112,12 +122,13 @@ CREATE TABLE gym_user_program (
   program_key TEXT NOT NULL,
   started_at TEXT DEFAULT (datetime('now')),
   current_day_index INTEGER DEFAULT 0,
+  current_version_id INTEGER,
   equipment_text TEXT,
   customized_json TEXT,
   profile_snapshot TEXT
 );
-INSERT INTO gym_user_program (user_id, program_key, started_at, current_day_index, equipment_text, customized_json, profile_snapshot)
-SELECT 1, program_key, started_at, current_day_index, equipment_text, customized_json, profile_snapshot
+INSERT INTO gym_user_program (user_id, program_key, started_at, current_day_index, current_version_id, equipment_text, customized_json, profile_snapshot)
+SELECT 1, program_key, started_at, current_day_index, current_version_id, equipment_text, customized_json, profile_snapshot
 FROM gym_user_program_old WHERE id = 1;
 DROP TABLE gym_user_program_old;
 

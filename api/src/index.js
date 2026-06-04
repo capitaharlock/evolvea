@@ -502,9 +502,10 @@ async function handle(req, env, ctx) {
     const { image, text } = await req.json();
     if (!image && !text) return json({ error: 'falta foto o texto' }, 400, cors(env, req));
     const row = await db.d1.prepare(
-      `INSERT INTO meals (eaten_at, source, description, calories, protein_g, carbs_g, fat_g, status, source_text, source_image)
-       VALUES (datetime('now'), ?, ?, 0, 0, 0, 0, 'pending', ?, ?) RETURNING *`,
+      `INSERT INTO meals (user_id, eaten_at, source, description, calories, protein_g, carbs_g, fat_g, status, source_text, source_image)
+       VALUES (?, datetime('now'), ?, ?, 0, 0, 0, 0, 'pending', ?, ?) RETURNING *`,
     ).bind(
+      db.userId,
       image ? 'photo' : 'text',
       '⏳ Procesando…',
       text || null,
@@ -523,10 +524,10 @@ async function handle(req, env, ctx) {
   // Reintenta el análisis LLM sobre la fuente guardada
   if (p.startsWith('/api/meals/') && p.endsWith('/retry') && method === 'POST') {
     const id = parsePathId(p.split('/')[3]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
-    const meal = await db.d1.prepare('SELECT source_text, source_image FROM meals WHERE id = ?').bind(id).first();
+    const meal = await db.d1.prepare('SELECT source_text, source_image FROM meals WHERE id = ? AND user_id = ?').bind(id, db.userId).first();
     if (!meal) return json({ error: 'no existe' }, 404, cors(env, req));
     if (!meal.source_text && !meal.source_image) return json({ error: 'sin datos fuente' }, 400, cors(env, req));
-    await db.d1.prepare("UPDATE meals SET status = 'pending', description = '⏳ Procesando…', error_msg = NULL WHERE id = ?").bind(id).run();
+    await db.d1.prepare("UPDATE meals SET status = 'pending', description = '⏳ Procesando…', error_msg = NULL WHERE id = ? AND user_id = ?").bind(id, db.userId).run();
     if (ctx?.waitUntil) ctx.waitUntil(processMealLLM(env, id, { image: meal.source_image, text: meal.source_text }));
     else await processMealLLM(env, id, { image: meal.source_image, text: meal.source_text });
     return json({ ok: true, id }, 200, cors(env, req));
@@ -541,24 +542,24 @@ async function handle(req, env, ctx) {
     const extra = (text || '').toString().trim();
     const newWhen = (eaten_at || '').toString().trim();
     if (!extra && !newWhen) return json({ error: 'falta texto o eaten_at' }, 400, cors(env, req));
-    const meal = await db.d1.prepare('SELECT source_text, source_image FROM meals WHERE id = ?').bind(id).first();
+    const meal = await db.d1.prepare('SELECT source_text, source_image FROM meals WHERE id = ? AND user_id = ?').bind(id, db.userId).first();
     if (!meal) return json({ error: 'no existe' }, 404, cors(env, req));
 
     // Actualiza eaten_at directamente si vino (formato ISO o "YYYY-MM-DD HH:MM[:SS]")
     if (newWhen) {
-      await db.d1.prepare('UPDATE meals SET eaten_at = ? WHERE id = ?').bind(newWhen, id).run();
+      await db.d1.prepare('UPDATE meals SET eaten_at = ? WHERE id = ? AND user_id = ?').bind(newWhen, id, db.userId).run();
     }
 
     // Si hay texto, reanaliza con LLM
     if (extra) {
       const prev = (meal.source_text || '').trim();
       const combined = prev ? `${prev}\n[Refinamiento del usuario]: ${extra}` : extra;
-      await db.d1.prepare("UPDATE meals SET source_text = ?, status = 'pending', description = '⏳ Reanalizando…', error_msg = NULL WHERE id = ?")
-        .bind(combined, id).run();
+      await db.d1.prepare("UPDATE meals SET source_text = ?, status = 'pending', description = '⏳ Reanalizando…', error_msg = NULL WHERE id = ? AND user_id = ?")
+        .bind(combined, id, db.userId).run();
       if (ctx?.waitUntil) ctx.waitUntil(processMealLLM(env, id, { image: meal.source_image, text: combined }));
       else await processMealLLM(env, id, { image: meal.source_image, text: combined });
     }
-    const row = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(id).first();
+    const row = await db.d1.prepare('SELECT * FROM meals WHERE id = ? AND user_id = ?').bind(id, db.userId).first();
     return json(row, 200, cors(env, req));
   }
 
@@ -572,9 +573,9 @@ async function handle(req, env, ctx) {
     }
     if (!fields.length) return json({ ok: true }, 200, cors(env, req));
     fields.push("status = 'done'"); fields.push("error_msg = NULL");
-    vals.push(id);
-    await db.d1.prepare(`UPDATE meals SET ${fields.join(', ')} WHERE id = ?`).bind(...vals).run();
-    const row = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(id).first();
+    vals.push(id); vals.push(db.userId);
+    await db.d1.prepare(`UPDATE meals SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals).run();
+    const row = await db.d1.prepare('SELECT * FROM meals WHERE id = ? AND user_id = ?').bind(id, db.userId).first();
     return json(row, 200, cors(env, req));
   }
 
@@ -661,7 +662,7 @@ async function handle(req, env, ctx) {
       const hr = typeof out.health_reason === 'string' ? out.health_reason.slice(0, 100) : null;
       // Update fila existente
       await db.d1.prepare(
-        `UPDATE meals SET description = ?, grams = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, raw = ?, health_score = ?, health_reason = ? WHERE id = ?`,
+        `UPDATE meals SET description = ?, grams = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, raw = ?, health_score = ?, health_reason = ? WHERE id = ? AND user_id = ?`,
       ).bind(
         out.description || 'Comida',
         totals.grams || null,
@@ -674,13 +675,14 @@ async function handle(req, env, ctx) {
         hs,
         hr,
         pending.id,
+        db.userId,
       ).run();
-      const updated = await db.d1.prepare('SELECT * FROM meals WHERE id = ?').bind(pending.id).first();
+      const updated = await db.d1.prepare('SELECT * FROM meals WHERE id = ? AND user_id = ?').bind(pending.id, db.userId).first();
       return json(updated, 200, cors(env, req));
     } catch (e) {
       await db.d1.prepare(
-        `UPDATE meals SET description = ?, raw = ? WHERE id = ?`,
-      ).bind('❌ Error: ' + e.message, JSON.stringify({ error: e.message }), pending.id).run();
+        `UPDATE meals SET description = ?, raw = ? WHERE id = ? AND user_id = ?`,
+      ).bind('❌ Error: ' + e.message, JSON.stringify({ error: e.message }), pending.id, db.userId).run();
       return json({ error: e.message, id: pending.id }, 502, cors(env, req));
     }
   }
@@ -730,12 +732,12 @@ async function handle(req, env, ctx) {
       if (k in body) { fields.push(`${k} = ?`); vals.push(body[k]); }
     }
     if (!fields.length) return json({ error: 'no fields' }, 400, cors(env, req));
-    vals.push(id);
-    await db.d1.prepare(`UPDATE body_log SET ${fields.join(', ')} WHERE id = ?`).bind(...vals).run();
-    const row = await db.d1.prepare('SELECT * FROM body_log WHERE id = ?').bind(id).first();
+    vals.push(id); vals.push(db.userId);
+    await db.d1.prepare(`UPDATE body_log SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`).bind(...vals).run();
+    const row = await db.d1.prepare('SELECT * FROM body_log WHERE id = ? AND user_id = ?').bind(id, db.userId).first();
     // si editamos el último peso, refrescamos profile.weight_kg con el más reciente
     if ('weight_kg' in body) {
-      const latest = await db.d1.prepare('SELECT weight_kg FROM body_log WHERE weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 1').first();
+      const latest = await db.d1.prepare('SELECT weight_kg FROM body_log WHERE user_id = ? AND weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 1').bind(db.userId).first();
       if (latest?.weight_kg) await db.updateProfile({ weight_kg: latest.weight_kg });
     }
     return json(row, 200, cors(env, req));
@@ -743,8 +745,8 @@ async function handle(req, env, ctx) {
   if (p.startsWith('/api/body/') && method === 'DELETE') {
     const id = parseInt(p.split('/').pop(), 10);
     if (!id) return json({ error: 'invalid id' }, 400, cors(env, req));
-    await db.d1.prepare('DELETE FROM body_log WHERE id = ?').bind(id).run();
-    const latest = await db.d1.prepare('SELECT weight_kg FROM body_log WHERE weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 1').first();
+    await db.d1.prepare('DELETE FROM body_log WHERE id = ? AND user_id = ?').bind(id, db.userId).run();
+    const latest = await db.d1.prepare('SELECT weight_kg FROM body_log WHERE user_id = ? AND weight_kg IS NOT NULL ORDER BY measured_at DESC LIMIT 1').bind(db.userId).first();
     if (latest?.weight_kg) await db.updateProfile({ weight_kg: latest.weight_kg });
     return json({ ok: true }, 200, cors(env, req));
   }
@@ -783,10 +785,10 @@ async function handle(req, env, ctx) {
                 SUM(CASE WHEN health_score IS NOT NULL THEN health_score * COALESCE(calories,1) ELSE 0 END) AS hs_w,
                 SUM(CASE WHEN health_score IS NOT NULL THEN COALESCE(calories,1) ELSE 0 END) AS hs_d,
                 COUNT(CASE WHEN health_score IS NOT NULL THEN 1 END) AS hs_n
-           FROM meals WHERE eaten_at >= ? GROUP BY d`,
-      ).bind(sinceSql).all(),
-      db.d1.prepare("SELECT date(datetime(measured_at, '-3 hours')) AS d, weight_kg, body_fat_pct FROM body_log WHERE measured_at >= ? ORDER BY measured_at ASC").bind(sinceSql).all(),
-      db.d1.prepare("SELECT date AS d, calories_burned, steps FROM daily_summary WHERE date >= date('now', ?)").bind(`-${n} days`).all(),
+           FROM meals WHERE user_id = ? AND eaten_at >= ? GROUP BY d`,
+      ).bind(db.userId, sinceSql).all(),
+      db.d1.prepare("SELECT date(datetime(measured_at, '-3 hours')) AS d, weight_kg, body_fat_pct FROM body_log WHERE user_id = ? AND measured_at >= ? ORDER BY measured_at ASC").bind(db.userId, sinceSql).all(),
+      db.d1.prepare("SELECT date AS d, calories_burned, steps FROM daily_summary WHERE user_id = ? AND date >= date('now', ?)").bind(db.userId, `-${n} days`).all(),
     ]);
     const byDateMeal = Object.fromEntries((mealsRes.results || []).map((r) => [r.d, r]));
     const byDateBody = {};
@@ -914,12 +916,12 @@ async function handle(req, env, ctx) {
   }
 
   if (p === '/api/gym/active' && method === 'GET') {
-    const r = await db.d1.prepare('SELECT * FROM gym_user_program WHERE id = 1').first();
+    const r = await db.d1.prepare('SELECT * FROM gym_user_program WHERE user_id = ?').bind(db.userId).first();
     if (!r) return json({ active: null }, 200, cors(env, req));
     // Adjunta resumen de sesiones realizadas
     const { results: sessions } = await db.d1.prepare(
-      'SELECT id, day_key, day_index, started_at, ended_at, status FROM gym_session ORDER BY id DESC LIMIT 30'
-    ).all();
+      'SELECT id, day_key, day_index, started_at, ended_at, status FROM gym_session WHERE user_id = ? ORDER BY id DESC LIMIT 30'
+    ).bind(db.userId).all();
     return json({ active: r, sessions }, 200, cors(env, req));
   }
 
@@ -927,36 +929,37 @@ async function handle(req, env, ctx) {
     const body = await req.json();
     if (!body.program_key) return json({ error: 'falta program_key' }, 400, cors(env, req));
     // ¿Programa actual ya es el mismo? → preservar progreso
-    const current = await db.d1.prepare('SELECT program_key, current_day_index FROM gym_user_program WHERE id = 1').first();
+    const current = await db.d1.prepare('SELECT program_key, current_day_index FROM gym_user_program WHERE user_id = ?').bind(db.userId).first();
     const sameProgram = current && current.program_key === body.program_key;
 
     // Snapshot solo si cambia o aún no hay versión
     let versionId = null;
     if (body.program_json && !sameProgram) {
       const last = await db.d1.prepare(
-        'SELECT MAX(version) AS v FROM gym_program_version WHERE program_key = ?'
-      ).bind(body.program_key).first();
+        'SELECT MAX(version) AS v FROM gym_program_version WHERE user_id = ? AND program_key = ?'
+      ).bind(db.userId, body.program_key).first();
       const nextVersion = (last?.v || 0) + 1;
       const row = await db.d1.prepare(
-        `INSERT INTO gym_program_version (program_key, version, json_snapshot, reason)
-         VALUES (?, ?, ?, ?) RETURNING id`,
-      ).bind(body.program_key, nextVersion, JSON.stringify(body.program_json), 'select').first();
+        `INSERT INTO gym_program_version (user_id, program_key, version, json_snapshot, reason)
+         VALUES (?, ?, ?, ?, ?) RETURNING id`,
+      ).bind(db.userId, body.program_key, nextVersion, JSON.stringify(body.program_json), 'select').first();
       versionId = row?.id;
     }
     if (sameProgram) {
       // Solo refrescar metadata, NO tocar day_index ni started_at
       await db.d1.prepare(
         `UPDATE gym_user_program SET equipment_text = COALESCE(?, equipment_text),
-         profile_snapshot = COALESCE(?, profile_snapshot) WHERE id = 1`,
+         profile_snapshot = COALESCE(?, profile_snapshot) WHERE user_id = ?`,
       ).bind(
         body.equipment_text || null,
         body.profile_snapshot ? JSON.stringify(body.profile_snapshot) : null,
+        db.userId,
       ).run();
     } else {
       await db.d1.prepare(
-        `INSERT INTO gym_user_program (id, program_key, equipment_text, profile_snapshot, started_at, current_day_index, current_version_id)
-         VALUES (1, ?, ?, ?, datetime('now'), 0, ?)
-         ON CONFLICT(id) DO UPDATE SET
+        `INSERT INTO gym_user_program (user_id, program_key, equipment_text, profile_snapshot, started_at, current_day_index, current_version_id)
+         VALUES (?, ?, ?, ?, datetime('now'), 0, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
            program_key = excluded.program_key,
            equipment_text = excluded.equipment_text,
            profile_snapshot = excluded.profile_snapshot,
@@ -964,6 +967,7 @@ async function handle(req, env, ctx) {
            current_version_id = excluded.current_version_id,
            started_at = datetime('now')`,
       ).bind(
+        db.userId,
         body.program_key,
         body.equipment_text || null,
         body.profile_snapshot ? JSON.stringify(body.profile_snapshot) : null,
@@ -981,9 +985,9 @@ async function handle(req, env, ctx) {
     const { results } = await db.d1.prepare(
       `SELECT exercise_key, exercise_name, completed_at, reps_done, weight_kg
          FROM gym_set
-        WHERE completed_at >= datetime('now', '-21 days')
+        WHERE user_id = ? AND completed_at >= datetime('now', '-21 days')
         ORDER BY completed_at DESC`,
-    ).all();
+    ).bind(db.userId).all();
     const muscles = computeMuscleState(results || []);
     return json({ muscles, computed_at: new Date().toISOString() }, 200, cors(env, req));
   }
@@ -993,10 +997,10 @@ async function handle(req, env, ctx) {
       `SELECT exercise_key, weight_kg, completed_at FROM gym_set
        WHERE id IN (
          SELECT MAX(id) FROM gym_set
-         WHERE exercise_key IS NOT NULL AND weight_kg IS NOT NULL
+         WHERE user_id = ? AND exercise_key IS NOT NULL AND weight_kg IS NOT NULL
          GROUP BY exercise_key
        )`
-    ).all();
+    ).bind(db.userId).all();
     const map = {};
     for (const r of (results || [])) map[r.exercise_key] = { weight_kg: r.weight_kg, at: r.completed_at };
     return json(map, 200, cors(env, req));
@@ -1011,8 +1015,8 @@ async function handle(req, env, ctx) {
               s.weight_kg, s.completed_at, ses.day_key
          FROM gym_set s
          JOIN gym_session ses ON ses.id = s.session_id
-         WHERE s.exercise_key = ? ORDER BY s.completed_at DESC LIMIT 60`
-    ).bind(key).all();
+         WHERE s.user_id = ? AND s.exercise_key = ? ORDER BY s.completed_at DESC LIMIT 60`
+    ).bind(db.userId, key).all();
     return json({ results }, 200, cors(env, req));
   }
 
@@ -1029,9 +1033,9 @@ async function handle(req, env, ctx) {
          (SELECT COUNT(*) FROM gym_set g WHERE g.session_id = s.id) AS sets_count,
          (SELECT COUNT(DISTINCT COALESCE(g.exercise_key, g.exercise_name)) FROM gym_set g WHERE g.session_id = s.id) AS exercises_count
        FROM gym_session s
-       WHERE date(s.started_at) >= ? AND date(s.started_at) < ?
+       WHERE s.user_id = ? AND date(s.started_at) >= ? AND date(s.started_at) < ?
        ORDER BY s.started_at`
-    ).bind(start, end).all();
+    ).bind(db.userId, start, end).all();
     return json({ month, sessions: results || [] }, 200, cors(env, req));
   }
 
@@ -1040,15 +1044,15 @@ async function handle(req, env, ctx) {
     if (!program_key || !day_key) return json({ error: 'faltan program_key/day_key' }, 400, cors(env, req));
     // Reusa cualquier sesión activa de HOY para no duplicar (resume idempotente)
     const existing = await db.d1.prepare(
-      "SELECT * FROM gym_session WHERE status = 'active' AND date(started_at) = date('now') ORDER BY id DESC LIMIT 1",
-    ).first();
+      "SELECT * FROM gym_session WHERE user_id = ? AND status = 'active' AND date(started_at) = date('now') ORDER BY id DESC LIMIT 1",
+    ).bind(db.userId).first();
     if (existing) return json({ ...existing, resumed: true }, 200, cors(env, req));
     const profile = await db.getProfile();
     const versionId = profile.current_version_id || null;
     const row = await db.d1.prepare(
-      `INSERT INTO gym_session (program_key, day_key, day_index, program_version_id, started_at, status)
-       VALUES (?, ?, ?, ?, datetime('now'), 'active') RETURNING *`,
-    ).bind(program_key, day_key, day_index ?? null, versionId).first();
+      `INSERT INTO gym_session (user_id, program_key, day_key, day_index, program_version_id, started_at, status)
+       VALUES (?, ?, ?, ?, ?, datetime('now'), 'active') RETURNING *`,
+    ).bind(db.userId, program_key, day_key, day_index ?? null, versionId).first();
 
     // Best-effort: registrar inicio en Garmin (no bloquea si falla)
     let garminActivityId = null;
@@ -1061,8 +1065,8 @@ async function handle(req, env, ctx) {
         });
         if (garminActivityId) {
           await db.d1.prepare(
-            'UPDATE gym_session SET garmin_activity_id = ? WHERE id = ?'
-          ).bind(String(garminActivityId), row.id).run();
+            'UPDATE gym_session SET garmin_activity_id = ? WHERE id = ? AND user_id = ?'
+          ).bind(String(garminActivityId), row.id, db.userId).run();
         }
       } catch (e) {
         console.warn('garmin activity create skipped:', e.message);
@@ -1074,15 +1078,16 @@ async function handle(req, env, ctx) {
   if (p === '/api/gym/session/end' && method === 'POST') {
     const { id, notes, partial } = await req.json();
     if (!id) return json({ error: 'falta id' }, 400, cors(env, req));
-    const sess = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
+    const sess = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ? AND user_id = ?').bind(id, db.userId).first();
+    if (!sess) return json({ error: 'no encontrada' }, 404, cors(env, req));
     const status = partial ? 'partial' : 'done';
     await db.d1.prepare(
-      `UPDATE gym_session SET ended_at = datetime('now'), status = ?, notes = ? WHERE id = ?`,
-    ).bind(status, notes || null, id).run();
+      `UPDATE gym_session SET ended_at = datetime('now'), status = ?, notes = ? WHERE id = ? AND user_id = ?`,
+    ).bind(status, notes || null, id, db.userId).run();
     // Avanzar siempre el day_index (la próxima sesión es el siguiente día programado)
     await db.d1.prepare(
-      `UPDATE gym_user_program SET current_day_index = (current_day_index + 1) WHERE id = 1`,
-    ).run();
+      `UPDATE gym_user_program SET current_day_index = (current_day_index + 1) WHERE user_id = ?`,
+    ).bind(db.userId).run();
 
     // Actualizar duración + kcal estimadas en Garmin si la creamos
     if (sess?.garmin_activity_id) {
@@ -1106,11 +1111,14 @@ async function handle(req, env, ctx) {
   if (p === '/api/gym/set' && method === 'POST') {
     const s = await req.json();
     if (!s.session_id) return json({ error: 'falta session_id' }, 400, cors(env, req));
+    // Verifica que la sesión es del usuario antes de insertar el set
+    const owns = await db.d1.prepare('SELECT 1 FROM gym_session WHERE id = ? AND user_id = ?').bind(s.session_id, db.userId).first();
+    if (!owns) return json({ error: 'sesión no encontrada' }, 404, cors(env, req));
     const row = await db.d1.prepare(
-      `INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_target, reps_done, weight_kg, rir, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now')) RETURNING *`,
+      `INSERT INTO gym_set (user_id, session_id, exercise_key, exercise_name, set_index, reps_target, reps_done, weight_kg, rir, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now')) RETURNING *`,
     ).bind(
-      s.session_id, s.exercise_key || null, s.exercise_name || null,
+      db.userId, s.session_id, s.exercise_key || null, s.exercise_name || null,
       s.set_index || 0, s.reps_target || null, s.reps_done || null,
       s.weight_kg || null, s.rir || null,
     ).first();
@@ -1120,30 +1128,30 @@ async function handle(req, env, ctx) {
   if (p.startsWith('/api/gym/set/') && method === 'DELETE') {
     const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env, req));
-    await db.d1.prepare('DELETE FROM gym_set WHERE id = ?').bind(id).run();
+    await db.d1.prepare('DELETE FROM gym_set WHERE id = ? AND user_id = ?').bind(id, db.userId).run();
     return json({ ok: true }, 200, cors(env, req));
   }
 
   if (p.startsWith('/api/gym/session/') && method === 'DELETE') {
     const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env, req));
-    await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ?').bind(id).run();
-    await db.d1.prepare('DELETE FROM gym_event WHERE session_id = ?').bind(id).run();
-    await db.d1.prepare('DELETE FROM gym_session WHERE id = ?').bind(id).run();
+    await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ? AND user_id = ?').bind(id, db.userId).run();
+    await db.d1.prepare('DELETE FROM gym_event WHERE session_id = ? AND user_id = ?').bind(id, db.userId).run();
+    await db.d1.prepare('DELETE FROM gym_session WHERE id = ? AND user_id = ?').bind(id, db.userId).run();
     return json({ ok: true }, 200, cors(env, req));
   }
 
   if (p.startsWith('/api/gym/session/') && method === 'GET') {
     const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     if (!Number.isFinite(id)) return json({ error: 'id inválido' }, 400, cors(env, req));
-    const session = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
+    const session = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ? AND user_id = ?').bind(id, db.userId).first();
     if (!session) return json({ error: 'no encontrada' }, 404, cors(env, req));
     const { results: sets } = await db.d1.prepare(
-      'SELECT * FROM gym_set WHERE session_id = ? ORDER BY completed_at, set_index',
-    ).bind(id).all();
+      'SELECT * FROM gym_set WHERE session_id = ? AND user_id = ? ORDER BY completed_at, set_index',
+    ).bind(id, db.userId).all();
     const { results: events } = await db.d1.prepare(
-      'SELECT id, block_index, block_type, planned_sec, actual_sec, started_at, ended_at FROM gym_event WHERE session_id = ? ORDER BY started_at',
-    ).bind(id).all();
+      'SELECT id, block_index, block_type, planned_sec, actual_sec, started_at, ended_at FROM gym_event WHERE session_id = ? AND user_id = ? ORDER BY started_at',
+    ).bind(id, db.userId).all();
     const startMs = session.started_at ? new Date(session.started_at + 'Z').getTime() : null;
     const endMs = session.ended_at ? new Date(session.ended_at + 'Z').getTime() : Date.now();
     const durationSec = startMs ? Math.max(0, Math.round((endMs - startMs) / 1000)) : null;
@@ -1164,11 +1172,11 @@ async function handle(req, env, ctx) {
     const instruction = (body?.instruction || '').trim();
     if (!instruction) return json({ error: 'falta instrucción' }, 400, cors(env, req));
 
-    const session = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ?').bind(id).first();
+    const session = await db.d1.prepare('SELECT * FROM gym_session WHERE id = ? AND user_id = ?').bind(id, db.userId).first();
     if (!session) return json({ error: 'no encontrada' }, 404, cors(env, req));
     const { results: sets } = await db.d1.prepare(
-      'SELECT * FROM gym_set WHERE session_id = ? ORDER BY completed_at, set_index, id',
-    ).bind(id).all();
+      'SELECT * FROM gym_set WHERE session_id = ? AND user_id = ? ORDER BY completed_at, set_index, id',
+    ).bind(id, db.userId).all();
 
     // Numerar ejercicios E1, E2… agrupando por exercise_key (fallback a name) en orden de aparición.
     const groups = [];
@@ -1280,33 +1288,33 @@ async function handle(req, env, ctx) {
     for (const op of validOps) {
       try {
         if (op.kind === 'replace_exercise') {
-          await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ? AND COALESCE(exercise_key, exercise_name) = COALESCE(?, ?)')
-            .bind(id, op.group.exercise_key, op.group.exercise_name).run();
+          await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ? AND user_id = ? AND COALESCE(exercise_key, exercise_name) = COALESCE(?, ?)')
+            .bind(id, db.userId, op.group.exercise_key, op.group.exercise_name).run();
           const newKey = slugifyExercise(op.name);
           for (let i = 0; i < op.sets.length; i++) {
             await db.d1.prepare(
-              'INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?)',
-            ).bind(id, newKey, op.name, i, op.sets[i].reps, op.sets[i].weight_kg).run();
+              'INSERT INTO gym_set (user_id, session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            ).bind(db.userId, id, newKey, op.name, i, op.sets[i].reps, op.sets[i].weight_kg).run();
           }
         } else if (op.kind === 'delete_exercise') {
-          await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ? AND COALESCE(exercise_key, exercise_name) = COALESCE(?, ?)')
-            .bind(id, op.group.exercise_key, op.group.exercise_name).run();
+          await db.d1.prepare('DELETE FROM gym_set WHERE session_id = ? AND user_id = ? AND COALESCE(exercise_key, exercise_name) = COALESCE(?, ?)')
+            .bind(id, db.userId, op.group.exercise_key, op.group.exercise_name).run();
         } else if (op.kind === 'edit_set') {
-          await db.d1.prepare('UPDATE gym_set SET reps_done = ?, weight_kg = ? WHERE id = ? AND session_id = ?')
-            .bind(op.reps, op.weight, op.row_id, id).run();
+          await db.d1.prepare('UPDATE gym_set SET reps_done = ?, weight_kg = ? WHERE id = ? AND session_id = ? AND user_id = ?')
+            .bind(op.reps, op.weight, op.row_id, id, db.userId).run();
         } else if (op.kind === 'delete_set') {
-          await db.d1.prepare('DELETE FROM gym_set WHERE id = ? AND session_id = ?').bind(op.row_id, id).run();
+          await db.d1.prepare('DELETE FROM gym_set WHERE id = ? AND session_id = ? AND user_id = ?').bind(op.row_id, id, db.userId).run();
         } else if (op.kind === 'add_set') {
           const nextIdx = op.group.sets.length;
           await db.d1.prepare(
-            'INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?)',
-          ).bind(id, op.group.exercise_key, op.group.exercise_name, nextIdx, op.reps, op.weight).run();
+            'INSERT INTO gym_set (user_id, session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          ).bind(db.userId, id, op.group.exercise_key, op.group.exercise_name, nextIdx, op.reps, op.weight).run();
         } else if (op.kind === 'add_exercise') {
           const newKey = slugifyExercise(op.name);
           for (let i = 0; i < op.sets.length; i++) {
             await db.d1.prepare(
-              'INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?)',
-            ).bind(id, newKey, op.name, i, op.sets[i].reps, op.sets[i].weight_kg).run();
+              'INSERT INTO gym_set (user_id, session_id, exercise_key, exercise_name, set_index, reps_done, weight_kg) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            ).bind(db.userId, id, newKey, op.name, i, op.sets[i].reps, op.sets[i].weight_kg).run();
           }
         }
         applied++;
@@ -1322,25 +1330,27 @@ async function handle(req, env, ctx) {
     const date = url.searchParams.get('date');
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'date YYYY-MM-DD requerido' }, 400, cors(env, req));
     const { results: ids } = await db.d1.prepare(
-      "SELECT id FROM gym_session WHERE date(started_at) = ?",
-    ).bind(date).all();
+      "SELECT id FROM gym_session WHERE user_id = ? AND date(started_at) = ?",
+    ).bind(db.userId, date).all();
     const idList = (ids || []).map((r) => r.id);
     if (idList.length === 0) return json({ ok: true, deleted: 0 }, 200, cors(env, req));
     const placeholders = idList.map(() => '?').join(',');
-    await db.d1.prepare(`DELETE FROM gym_set WHERE session_id IN (${placeholders})`).bind(...idList).run();
-    await db.d1.prepare(`DELETE FROM gym_event WHERE session_id IN (${placeholders})`).bind(...idList).run();
-    await db.d1.prepare(`DELETE FROM gym_session WHERE id IN (${placeholders})`).bind(...idList).run();
+    await db.d1.prepare(`DELETE FROM gym_set WHERE user_id = ? AND session_id IN (${placeholders})`).bind(db.userId, ...idList).run();
+    await db.d1.prepare(`DELETE FROM gym_event WHERE user_id = ? AND session_id IN (${placeholders})`).bind(db.userId, ...idList).run();
+    await db.d1.prepare(`DELETE FROM gym_session WHERE user_id = ? AND id IN (${placeholders})`).bind(db.userId, ...idList).run();
     return json({ ok: true, deleted: idList.length }, 200, cors(env, req));
   }
 
   if (p === '/api/gym/event' && method === 'POST') {
     const e = await req.json();
     if (!e.session_id) return json({ error: 'falta session_id' }, 400, cors(env, req));
+    const ownsEv = await db.d1.prepare('SELECT 1 FROM gym_session WHERE id = ? AND user_id = ?').bind(e.session_id, db.userId).first();
+    if (!ownsEv) return json({ error: 'sesión no encontrada' }, 404, cors(env, req));
     await db.d1.prepare(
-      `INSERT INTO gym_event (session_id, block_index, block_type, planned_sec, actual_sec, started_at, ended_at, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO gym_event (user_id, session_id, block_index, block_type, planned_sec, actual_sec, started_at, ended_at, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
-      e.session_id, e.block_index ?? null, e.block_type || null,
+      db.userId, e.session_id, e.block_index ?? null, e.block_type || null,
       e.planned_sec ?? null, e.actual_sec ?? null,
       e.started_at || null, e.ended_at || null,
       e.payload ? JSON.stringify(e.payload) : null,
@@ -1353,8 +1363,8 @@ async function handle(req, env, ctx) {
     const n = Math.min(parseInt(url.searchParams.get('n') || '6', 10), 20);
     const { results } = await db.d1.prepare(
       `SELECT id, evaluated_at, period_start, period_end, score, summary, strengths, issues, recommendations
-       FROM nutrition_evaluation ORDER BY evaluated_at DESC LIMIT ?`,
-    ).bind(n).all();
+       FROM nutrition_evaluation WHERE user_id = ? ORDER BY evaluated_at DESC LIMIT ?`,
+    ).bind(db.userId, n).all();
     const list = (results || []).map((r) => ({
       ...r,
       strengths: tryJson(r.strengths) || [],
@@ -1378,8 +1388,8 @@ async function handle(req, env, ctx) {
 
     // Agrega meals del periodo
     const { results: meals } = await db.d1.prepare(
-      "SELECT date(datetime(eaten_at, '-3 hours')) AS d, description, calories, protein_g, carbs_g, fat_g, fiber_g FROM meals WHERE eaten_at >= ? ORDER BY eaten_at",
-    ).bind(periodStart + ' 00:00:00').all();
+      "SELECT date(datetime(eaten_at, '-3 hours')) AS d, description, calories, protein_g, carbs_g, fat_g, fiber_g FROM meals WHERE user_id = ? AND eaten_at >= ? ORDER BY eaten_at",
+    ).bind(db.userId, periodStart + ' 00:00:00').all();
 
     // Agrupa por día
     const byDay = {};
@@ -1405,8 +1415,8 @@ async function handle(req, env, ctx) {
     // Contexto: últimas 3 evaluaciones para evolución y no repetir consejos
     const { results: prevEvals } = await db.d1.prepare(
       `SELECT period_start, period_end, score, summary, recommendations
-       FROM nutrition_evaluation ORDER BY evaluated_at DESC LIMIT 3`,
-    ).all();
+       FROM nutrition_evaluation WHERE user_id = ? ORDER BY evaluated_at DESC LIMIT 3`,
+    ).bind(db.userId).all();
     const previous = (prevEvals || []).map((e) => ({
       period: `${e.period_start}..${e.period_end}`,
       score: e.score,
@@ -1458,10 +1468,10 @@ priority: 1=clave (la primera que harías), 2=importante, 3=nice-to-have. Máxim
     }
 
     const row = await db.d1.prepare(
-      `INSERT INTO nutrition_evaluation (period_start, period_end, score, summary, strengths, issues, recommendations, raw)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+      `INSERT INTO nutrition_evaluation (user_id, period_start, period_end, score, summary, strengths, issues, recommendations, raw)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
     ).bind(
-      periodStart, periodEnd,
+      db.userId, periodStart, periodEnd,
       Number(parsed.score) || 0,
       String(parsed.summary || ''),
       JSON.stringify(parsed.strengths || []),
@@ -1517,19 +1527,19 @@ REGLAS:
     }
     const date = parsed.date && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : today;
     const dayKey = parsed.day_key || 'fullbody';
-    const programKey = (await db.d1.prepare('SELECT program_key FROM gym_user_program WHERE id=1').first())?.program_key || 'manual';
+    const programKey = (await db.d1.prepare('SELECT program_key FROM gym_user_program WHERE user_id = ?').bind(db.userId).first())?.program_key || 'manual';
     // Crea sesión y sets
     const sess = await db.d1.prepare(
-      `INSERT INTO gym_session (program_key, day_key, started_at, ended_at, status, notes)
-       VALUES (?, ?, datetime(? || ' 18:00:00'), datetime(? || ' 18:45:00'), 'done', ?) RETURNING *`,
-    ).bind(programKey, dayKey, date, date, parsed.notes || 'manual log').first();
+      `INSERT INTO gym_session (user_id, program_key, day_key, started_at, ended_at, status, notes)
+       VALUES (?, ?, ?, datetime(? || ' 18:00:00'), datetime(? || ' 18:45:00'), 'done', ?) RETURNING *`,
+    ).bind(db.userId, programKey, dayKey, date, date, parsed.notes || 'manual log').first();
     const sets = Array.isArray(parsed.sets) ? parsed.sets : [];
     for (const s of sets) {
       await db.d1.prepare(
-        `INSERT INTO gym_set (session_id, exercise_key, exercise_name, set_index, reps_target, reps_done, weight_kg, rir, completed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime(? || ' 18:00:00'))`,
+        `INSERT INTO gym_set (user_id, session_id, exercise_key, exercise_name, set_index, reps_target, reps_done, weight_kg, rir, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime(? || ' 18:00:00'))`,
       ).bind(
-        sess.id, s.exercise_key || null, s.exercise_name || null,
+        db.userId, sess.id, s.exercise_key || null, s.exercise_name || null,
         s.set_index ?? 0, s.reps_target ?? null, s.reps_done ?? null,
         s.weight_kg ?? null, s.rir ?? null, date,
       ).run();
@@ -1587,15 +1597,15 @@ Devuelve SOLO el JSON. next_days debe incluir mañana (${tomorrow}) y pasado (${
       for (const d of (out.next_days || [])) {
         if (!d?.date) continue;
         await db.d1.prepare(
-          `INSERT INTO pt_plan (date, type, day_key, reason, generated_at)
-           VALUES (?, ?, ?, ?, datetime('now'))
-           ON CONFLICT(date) DO UPDATE SET type=excluded.type, day_key=excluded.day_key, reason=excluded.reason, generated_at=datetime('now')`,
-        ).bind(d.date, d.type, d.day_key || null, d.reason || null).run();
+          `INSERT INTO pt_plan (user_id, date, type, day_key, reason, generated_at)
+           VALUES (?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(user_id, date) DO UPDATE SET type=excluded.type, day_key=excluded.day_key, reason=excluded.reason, generated_at=datetime('now')`,
+        ).bind(db.userId, d.date, d.type, d.day_key || null, d.reason || null).run();
       }
       // Devuelve también el plan actualizado para que la UI lo refresque
       const { results: planRows } = await db.d1.prepare(
-        `SELECT date, type, day_key, reason FROM pt_plan WHERE date >= ? ORDER BY date ASC LIMIT 7`,
-      ).bind(today).all();
+        `SELECT date, type, day_key, reason FROM pt_plan WHERE user_id = ? AND date >= ? ORDER BY date ASC LIMIT 7`,
+      ).bind(db.userId, today).all();
       return json({ blocks: out.blocks || [], day_key: out.day_key, rationale: out.rationale, plan_update: planRows || [] }, 200, cors(env, req));
     } catch (e) {
       return json({ error: 'LLM falló: ' + e.message }, 502, cors(env, req));
@@ -1655,7 +1665,7 @@ Dame UNA alternativa.`;
   }
 
   // ============= CYCLING =============
-  const cyc = new CyclingDB(env.DB);
+  const cyc = new CyclingDB(env.DB, db.userId);
 
   if (p === '/api/cycling/active' && method === 'GET') {
     const s = await cyc.getActive();
@@ -1727,9 +1737,9 @@ Dame UNA alternativa.`;
   }
   if (p.startsWith('/api/cycling/session/') && method === 'DELETE') {
     const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
-    await env.DB.prepare('DELETE FROM cycling_trackpoint WHERE session_id = ?').bind(id).run();
-    await env.DB.prepare('DELETE FROM cycling_segment_attempt WHERE session_id = ?').bind(id).run();
-    await env.DB.prepare('DELETE FROM cycling_session WHERE id = ?').bind(id).run();
+    await env.DB.prepare('DELETE FROM cycling_trackpoint WHERE session_id = ? AND user_id = ?').bind(id, db.userId).run();
+    await env.DB.prepare('DELETE FROM cycling_segment_attempt WHERE session_id = ? AND user_id = ?').bind(id, db.userId).run();
+    await env.DB.prepare('DELETE FROM cycling_session WHERE id = ? AND user_id = ?').bind(id, db.userId).run();
     return json({ ok: true }, 200, cors(env, req));
   }
 
@@ -1757,9 +1767,9 @@ Dame UNA alternativa.`;
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       const lastTp = await db.d1.prepare(
         `SELECT lat, lng FROM cycling_trackpoint
-          WHERE session_id IN (SELECT id FROM cycling_session ORDER BY started_at DESC LIMIT 1)
+          WHERE user_id = ? AND session_id IN (SELECT id FROM cycling_session WHERE user_id = ? ORDER BY started_at DESC LIMIT 1)
           ORDER BY ts ASC LIMIT 1`,
-      ).first().catch(() => null);
+      ).bind(db.userId, db.userId).first().catch(() => null);
       if (lastTp) { lat = lastTp.lat; lng = lastTp.lng; }
     }
 
@@ -1769,21 +1779,21 @@ Dame UNA alternativa.`;
       db.d1.prepare(
         `SELECT started_at, duration_sec, distance_km, avg_hr, max_hr, avg_speed_kmh
            FROM cycling_session
-          WHERE started_at >= ? AND status = 'done'
+          WHERE user_id = ? AND started_at >= ? AND status = 'done'
           ORDER BY started_at DESC LIMIT 10`,
-      ).bind(since7d).all(),
+      ).bind(db.userId, since7d).all(),
       db.d1.prepare(
         `SELECT eaten_at, description, calories, health_score
            FROM meals
-          WHERE eaten_at >= ?
+          WHERE user_id = ? AND eaten_at >= ?
           ORDER BY eaten_at DESC LIMIT 12`,
-      ).bind(since12h).all(),
+      ).bind(db.userId, since12h).all(),
       // Últimas 5 rutas (cualquier antigüedad) para estimar duración típica
       db.d1.prepare(
         `SELECT duration_sec FROM cycling_session
-          WHERE status = 'done' AND duration_sec > 600
+          WHERE user_id = ? AND status = 'done' AND duration_sec > 600
           ORDER BY started_at DESC LIMIT 5`,
-      ).all(),
+      ).bind(db.userId).all(),
     ]);
     // Duración media de las últimas 5 rutas (horas). Default 2h si no hay histórico.
     const last5 = (last5Res.results || []).map((r) => Number(r.duration_sec) || 0).filter((x) => x > 0);
@@ -1837,9 +1847,9 @@ Dame UNA alternativa.`;
               a.avg_speed_kmh, a.max_speed_kmh, a.is_pr, s.name AS session_name, s.started_at AS session_started_at
          FROM cycling_segment_attempt a
          LEFT JOIN cycling_session s ON s.id = a.session_id
-        WHERE a.segment_id = ? AND a.time_sec IS NOT NULL AND a.time_sec > 0
+        WHERE a.segment_id = ? AND a.user_id = ? AND a.time_sec IS NOT NULL AND a.time_sec > 0
         ORDER BY a.time_sec ASC LIMIT 50`,
-    ).bind(id).all();
+    ).bind(id, db.userId).all();
     if (segment.polyline && typeof segment.polyline === 'string') {
       try { segment.polyline = JSON.parse(segment.polyline); } catch {}
     }
@@ -1850,9 +1860,9 @@ Dame UNA alternativa.`;
     if (prAttempt) {
       const { results: tps } = await env.DB.prepare(
         `SELECT lat, lng FROM cycling_trackpoint
-          WHERE session_id = ? AND ts >= ? AND ts <= ?
+          WHERE session_id = ? AND user_id = ? AND ts >= ? AND ts <= ?
           ORDER BY ts ASC`,
-      ).bind(prAttempt.session_id, prAttempt.started_at, prAttempt.ended_at).all();
+      ).bind(prAttempt.session_id, db.userId, prAttempt.started_at, prAttempt.ended_at).all();
       if (tps && tps.length > 1) {
         const step = Math.max(1, Math.floor(tps.length / 120));
         const sampled = [];
@@ -1893,8 +1903,8 @@ Dame UNA alternativa.`;
   if (p.startsWith('/api/cycling/session/') && p.endsWith('/trackpoints') && method === 'GET') {
     const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
     const { results } = await env.DB.prepare(
-      'SELECT lat, lng, ts, speed_kmh, heart_rate, altitude_m FROM cycling_trackpoint WHERE session_id = ? ORDER BY ts ASC',
-    ).bind(id).all();
+      'SELECT lat, lng, ts, speed_kmh, heart_rate, altitude_m FROM cycling_trackpoint WHERE session_id = ? AND user_id = ? ORDER BY ts ASC',
+    ).bind(id, db.userId).all();
     return json({ trackpoints: results || [] }, 200, cors(env, req));
   }
 

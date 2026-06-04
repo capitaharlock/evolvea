@@ -2,39 +2,40 @@
 // Aislado de gym. Importable desde index.js sólo donde haga falta.
 
 export class CyclingDB {
-  constructor(d1) { this.d1 = d1; }
+  constructor(d1, userId = null) { this.d1 = d1; this.userId = userId; }
 
   async startSession({ hr_zone_min, hr_zone_max, garmin_activity_id, notes } = {}) {
     return this.d1.prepare(
-      `INSERT INTO cycling_session (started_at, status, hr_zone_min, hr_zone_max, garmin_activity_id, notes)
-       VALUES (datetime('now'), 'active', ?, ?, ?, ?) RETURNING *`,
-    ).bind(hr_zone_min || null, hr_zone_max || null, garmin_activity_id || null, notes || null).first();
+      `INSERT INTO cycling_session (user_id, started_at, status, hr_zone_min, hr_zone_max, garmin_activity_id, notes)
+       VALUES (?, datetime('now'), 'active', ?, ?, ?, ?) RETURNING *`,
+    ).bind(this.userId, hr_zone_min || null, hr_zone_max || null, garmin_activity_id || null, notes || null).first();
   }
 
   async getActive() {
-    return this.d1.prepare("SELECT * FROM cycling_session WHERE status = 'active' ORDER BY id DESC LIMIT 1").first();
+    return this.d1.prepare("SELECT * FROM cycling_session WHERE user_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1").bind(this.userId).first();
   }
 
   async endSession(id, summary = {}) {
-    const startMs = (await this.d1.prepare('SELECT started_at FROM cycling_session WHERE id = ?').bind(id).first())?.started_at;
+    const startMs = (await this.d1.prepare('SELECT started_at FROM cycling_session WHERE id = ? AND user_id = ?').bind(id, this.userId).first())?.started_at;
     const duration = startMs ? Math.round((Date.now() - new Date(startMs + 'Z').getTime()) / 1000) : null;
     await this.d1.prepare(
       `UPDATE cycling_session SET ended_at = datetime('now'), status = 'done',
        duration_sec = COALESCE(?, ?), distance_km = ?, avg_speed_kmh = ?, max_speed_kmh = ?,
-       avg_hr = ?, max_hr = ?, elevation_gain_m = ?, notes = COALESCE(?, notes) WHERE id = ?`,
+       avg_hr = ?, max_hr = ?, elevation_gain_m = ?, notes = COALESCE(?, notes) WHERE id = ? AND user_id = ?`,
     ).bind(
       summary.duration_sec ?? duration, duration,
       summary.distance_km ?? null, summary.avg_speed_kmh ?? null, summary.max_speed_kmh ?? null,
       summary.avg_hr ?? null, summary.max_hr ?? null, summary.elevation_gain_m ?? null,
-      summary.notes ?? null, id,
+      summary.notes ?? null, id, this.userId,
     ).run();
   }
 
   async insertTrackpoint(sessionId, point) {
     return this.d1.prepare(
-      `INSERT INTO cycling_trackpoint (session_id, ts, lat, lng, speed_kmh, heart_rate, distance_km, altitude_m, cadence, power_w, calories, accuracy_m, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cycling_trackpoint (user_id, session_id, ts, lat, lng, speed_kmh, heart_rate, distance_km, altitude_m, cadence, power_w, calories, accuracy_m, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
+      this.userId,
       sessionId,
       point.ts || new Date().toISOString(),
       point.lat ?? null, point.lng ?? null,
@@ -54,10 +55,11 @@ export class CyclingDB {
   async insertTrackpointsBatch(sessionId, points) {
     if (!points || !points.length) return 0;
     const stmt = this.d1.prepare(
-      `INSERT INTO cycling_trackpoint (session_id, ts, lat, lng, speed_kmh, heart_rate, distance_km, altitude_m, cadence, power_w, calories, accuracy_m, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cycling_trackpoint (user_id, session_id, ts, lat, lng, speed_kmh, heart_rate, distance_km, altitude_m, cadence, power_w, calories, accuracy_m, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const batch = points.map((p) => stmt.bind(
+      this.userId,
       sessionId,
       p.ts || new Date().toISOString(),
       p.lat ?? null, p.lng ?? null,
@@ -76,30 +78,32 @@ export class CyclingDB {
         (SELECT lat FROM cycling_trackpoint WHERE session_id = s.id ORDER BY ts ASC LIMIT 1) AS start_lat,
         (SELECT lng FROM cycling_trackpoint WHERE session_id = s.id ORDER BY ts ASC LIMIT 1) AS start_lng
        FROM cycling_session s
+       WHERE s.user_id = ?
        ORDER BY s.started_at DESC LIMIT ?`,
-    ).bind(limit).all();
+    ).bind(this.userId, limit).all();
     return results;
   }
 
   async getSession(id) {
-    const session = await this.d1.prepare('SELECT * FROM cycling_session WHERE id = ?').bind(id).first();
+    const session = await this.d1.prepare('SELECT * FROM cycling_session WHERE id = ? AND user_id = ?').bind(id, this.userId).first();
     if (!session) return null;
     const { results: trackpoints } = await this.d1.prepare(
-      'SELECT * FROM cycling_trackpoint WHERE session_id = ? ORDER BY ts ASC'
-    ).bind(id).all();
+      'SELECT * FROM cycling_trackpoint WHERE session_id = ? AND user_id = ? ORDER BY ts ASC'
+    ).bind(id, this.userId).all();
     return { ...session, trackpoints };
   }
 
   // --- Segmentos (preparado para Stage 4, no usado aún en frontend) ---
   async listSegments() {
-    const { results } = await this.d1.prepare('SELECT * FROM cycling_segment ORDER BY id DESC').all();
+    const { results } = await this.d1.prepare('SELECT * FROM cycling_segment WHERE user_id = ? ORDER BY id DESC').bind(this.userId).all();
     return results;
   }
   async createSegment(seg) {
     return this.d1.prepare(
-      `INSERT INTO cycling_segment (name, distance_m, start_lat, start_lng, end_lat, end_lng, polyline, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+      `INSERT INTO cycling_segment (user_id, name, distance_m, start_lat, start_lng, end_lat, end_lng, polyline, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
     ).bind(
+      this.userId,
       seg.name || 'Segmento',
       seg.distance_m || null,
       seg.start_lat, seg.start_lng,
@@ -109,12 +113,12 @@ export class CyclingDB {
     ).first();
   }
   async deleteSegment(id) {
-    await this.d1.prepare('DELETE FROM cycling_segment WHERE id = ?').bind(id).run();
-    await this.d1.prepare('DELETE FROM cycling_segment_attempt WHERE segment_id = ?').bind(id).run();
+    await this.d1.prepare('DELETE FROM cycling_segment WHERE id = ? AND user_id = ?').bind(id, this.userId).run();
+    await this.d1.prepare('DELETE FROM cycling_segment_attempt WHERE segment_id = ? AND user_id = ?').bind(id, this.userId).run();
   }
 
   async getSegment(id) {
-    return this.d1.prepare('SELECT * FROM cycling_segment WHERE id = ?').bind(id).first();
+    return this.d1.prepare('SELECT * FROM cycling_segment WHERE id = ? AND user_id = ?').bind(id, this.userId).first();
   }
 
   // Registra un intento; si es mejor que el PR actual, actualiza el segmento.
@@ -123,21 +127,21 @@ export class CyclingDB {
     if (!seg) throw new Error('segment not found');
     const isPr = !seg.pr_time_sec || time_sec < seg.pr_time_sec ? 1 : 0;
     await this.d1.prepare(
-      `INSERT INTO cycling_segment_attempt (segment_id, session_id, started_at, ended_at, time_sec, is_pr, avg_hr, max_hr, avg_speed_kmh, max_speed_kmh, distance_m)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cycling_segment_attempt (user_id, segment_id, session_id, started_at, ended_at, time_sec, is_pr, avg_hr, max_hr, avg_speed_kmh, max_speed_kmh, distance_m)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
-      segment_id, session_id, started_at, ended_at, time_sec, isPr,
+      this.userId, segment_id, session_id, started_at, ended_at, time_sec, isPr,
       avg_hr ?? null, max_hr ?? null, avg_speed_kmh ?? null, max_speed_kmh ?? null, distance_m ?? null,
     ).run();
     if (isPr) {
       await this.d1.prepare(
         `UPDATE cycling_segment SET pr_time_sec = ?, pr_session_id = ?, pr_at = datetime('now'),
-         attempts = COALESCE(attempts, 0) + 1 WHERE id = ?`,
-      ).bind(time_sec, session_id, segment_id).run();
+         attempts = COALESCE(attempts, 0) + 1 WHERE id = ? AND user_id = ?`,
+      ).bind(time_sec, session_id, segment_id, this.userId).run();
     } else {
       await this.d1.prepare(
-        `UPDATE cycling_segment SET attempts = COALESCE(attempts, 0) + 1 WHERE id = ?`,
-      ).bind(segment_id).run();
+        `UPDATE cycling_segment SET attempts = COALESCE(attempts, 0) + 1 WHERE id = ? AND user_id = ?`,
+      ).bind(segment_id, this.userId).run();
     }
     return { isPr: !!isPr, pr_time_sec: isPr ? time_sec : seg.pr_time_sec };
   }
@@ -151,7 +155,7 @@ export class CyclingDB {
       const tp = session.trackpoints[0];
       const t = await fetchTempAt(tp.lat, tp.lng, tp.ts).catch(() => null);
       if (t != null) {
-        await this.d1.prepare('UPDATE cycling_session SET weather_temp_c = ? WHERE id = ?').bind(t, sessionId).run();
+        await this.d1.prepare('UPDATE cycling_session SET weather_temp_c = ? WHERE id = ? AND user_id = ?').bind(t, sessionId, this.userId).run();
       }
     }
     const segments = await this.listSegments();
@@ -177,27 +181,27 @@ export class CyclingDB {
     const seg = await this.getSegment(segmentId);
     if (!seg) throw new Error('segment not found');
     // Reset idempotente
-    await this.d1.prepare('DELETE FROM cycling_segment_attempt WHERE segment_id = ?').bind(segmentId).run();
+    await this.d1.prepare('DELETE FROM cycling_segment_attempt WHERE segment_id = ? AND user_id = ?').bind(segmentId, this.userId).run();
     await this.d1.prepare(
-      'UPDATE cycling_segment SET pr_time_sec = NULL, pr_session_id = NULL, pr_at = NULL, attempts = 0 WHERE id = ?',
-    ).bind(segmentId).run();
+      'UPDATE cycling_segment SET pr_time_sec = NULL, pr_session_id = NULL, pr_at = NULL, attempts = 0 WHERE id = ? AND user_id = ?',
+    ).bind(segmentId, this.userId).run();
 
     const { results: sessions } = await this.d1.prepare(
-      "SELECT id, started_at, weather_temp_c FROM cycling_session WHERE status = 'done' ORDER BY started_at ASC",
-    ).all();
+      "SELECT id, started_at, weather_temp_c FROM cycling_session WHERE user_id = ? AND status = 'done' ORDER BY started_at ASC",
+    ).bind(this.userId).all();
 
     const ranking = [];
     for (const s of sessions || []) {
       const { results: tps } = await this.d1.prepare(
-        'SELECT lat, lng, ts, speed_kmh, heart_rate, altitude_m FROM cycling_trackpoint WHERE session_id = ? ORDER BY ts ASC',
-      ).bind(s.id).all();
+        'SELECT lat, lng, ts, speed_kmh, heart_rate, altitude_m FROM cycling_trackpoint WHERE session_id = ? AND user_id = ? ORDER BY ts ASC',
+      ).bind(s.id, this.userId).all();
       if (!tps?.length) continue;
       // Populate session weather si falta (best-effort, una llamada por sesión)
       let weather = s.weather_temp_c;
       if (weather == null && tps[0]) {
         weather = await fetchTempAt(tps[0].lat, tps[0].lng, tps[0].ts).catch(() => null);
         if (weather != null) {
-          await this.d1.prepare('UPDATE cycling_session SET weather_temp_c = ? WHERE id = ?').bind(weather, s.id).run();
+          await this.d1.prepare('UPDATE cycling_session SET weather_temp_c = ? WHERE id = ? AND user_id = ?').bind(weather, s.id, this.userId).run();
         }
       }
       const found = findSegmentPasses(tps, seg, opts);
@@ -331,22 +335,22 @@ export class CyclingDB {
        FROM cycling_segment_attempt a
        LEFT JOIN cycling_segment s ON s.id = a.segment_id
        LEFT JOIN cycling_session sess ON sess.id = a.session_id
-       WHERE a.session_id = ? ORDER BY a.started_at ASC`,
-    ).bind(sessionId).all();
+       WHERE a.session_id = ? AND a.user_id = ? ORDER BY a.started_at ASC`,
+    ).bind(sessionId, this.userId).all();
     return results || [];
   }
 
   async updateSegmentName(id, name) {
-    await this.d1.prepare('UPDATE cycling_segment SET name = ? WHERE id = ?').bind(name, id).run();
+    await this.d1.prepare('UPDATE cycling_segment SET name = ? WHERE id = ? AND user_id = ?').bind(name, id, this.userId).run();
   }
   async updateSessionName(id, name) {
-    await this.d1.prepare('UPDATE cycling_session SET name = ? WHERE id = ?').bind(name, id).run();
+    await this.d1.prepare('UPDATE cycling_session SET name = ? WHERE id = ? AND user_id = ?').bind(name, id, this.userId).run();
   }
 
   async listSegmentAttempts(segmentId) {
     const { results } = await this.d1.prepare(
-      'SELECT * FROM cycling_segment_attempt WHERE segment_id = ? ORDER BY started_at DESC LIMIT 30',
-    ).bind(segmentId).all();
+      'SELECT * FROM cycling_segment_attempt WHERE segment_id = ? AND user_id = ? ORDER BY started_at DESC LIMIT 30',
+    ).bind(segmentId, this.userId).all();
     return results;
   }
 }
