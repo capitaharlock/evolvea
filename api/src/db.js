@@ -74,6 +74,8 @@ export class DB {
       'push_subscription',
       'gym_equipment', 'gym_preferences',
       'garmin_email_enc', 'garmin_password_enc',
+      'garmin_oauth1_token', 'garmin_oauth1_secret',
+      'garmin_oauth2_token', 'garmin_oauth2_refresh_token', 'garmin_oauth2_expires_at',
       'garmin_last_sync_at', 'garmin_last_error',
       'current_version_id',
     ]);

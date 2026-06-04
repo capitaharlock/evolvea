@@ -69,9 +69,14 @@ CREATE TABLE IF NOT EXISTS profile (
   gym_equipment TEXT,
   -- Preferencias libres del gym (texto que lee el LLM: estilo, ejercicios preferidos, evitar...)
   gym_preferences TEXT,
-  -- Garmin (cifradas con AES-GCM)
+  -- Garmin (cifradas con AES-GCM) + tokens OAuth por usuario
   garmin_email_enc TEXT,
   garmin_password_enc TEXT,
+  garmin_oauth1_token TEXT,
+  garmin_oauth1_secret TEXT,
+  garmin_oauth2_token TEXT,
+  garmin_oauth2_refresh_token TEXT,
+  garmin_oauth2_expires_at TEXT,
   garmin_last_sync_at TEXT,
   garmin_last_error TEXT,
   -- Auditoría

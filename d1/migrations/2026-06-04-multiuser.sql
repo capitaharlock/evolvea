@@ -93,10 +93,16 @@ CREATE TABLE profile (
   checkin_start_hour INTEGER DEFAULT 8, checkin_end_hour INTEGER DEFAULT 23, checkin_interval_min INTEGER DEFAULT 45,
   notifications_enabled INTEGER DEFAULT 1, timezone TEXT DEFAULT 'Europe/Madrid',
   push_subscription TEXT, gym_equipment TEXT, gym_preferences TEXT,
-  garmin_email_enc TEXT, garmin_password_enc TEXT, garmin_last_sync_at TEXT, garmin_last_error TEXT,
+  garmin_email_enc TEXT, garmin_password_enc TEXT,
+  garmin_oauth1_token TEXT, garmin_oauth1_secret TEXT,
+  garmin_oauth2_token TEXT, garmin_oauth2_refresh_token TEXT, garmin_oauth2_expires_at TEXT,
+  garmin_last_sync_at TEXT, garmin_last_error TEXT,
   updated_at TEXT DEFAULT (datetime('now'))
 );
 -- Copia la fila legada (id=1) como profile del usuario 1.
+-- NOTA: garmin_oauth1/2_* NO se copian a propósito: en la BD legada esas columnas
+-- pueden no existir (un bug del whitelist impedía persistirlas), así que se dejan
+-- NULL → una re-login a Garmin las regenera. Inofensivo.
 INSERT INTO profile (user_id, display_name, weight_kg, height_cm, body_fat_pct, age,
   target_calories, target_protein_g, target_carbs_g, target_fat_g, surplus_pct, protein_per_kg,
   goal, target_weight_kg, llm_provider, llm_model, llm_api_key, nutrition_provider, nutrition_model,

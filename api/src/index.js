@@ -416,9 +416,11 @@ async function handle(req, env, ctx) {
   // --- Profile ---
   if (p === '/api/profile' && method === 'GET') {
     const prof = await db.getProfile();
-    // No exponer claves al cliente
+    // No exponer secretos al cliente (claves LLM + credenciales/tokens Garmin)
     delete prof.llm_api_key; delete prof.nutrition_api_key;
     delete prof.garmin_email_enc; delete prof.garmin_password_enc;
+    delete prof.garmin_oauth1_token; delete prof.garmin_oauth1_secret;
+    delete prof.garmin_oauth2_token; delete prof.garmin_oauth2_refresh_token;
     return json(prof, 200, cors(env, req));
   }
   if (p === '/api/profile' && method === 'POST') {
