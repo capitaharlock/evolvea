@@ -425,7 +425,8 @@ async function handle(req, env, ctx) {
   }
 
   if (p === '/api/auth/me' && method === 'GET') {
-    return json({ id: user.id, email: user.email, display_name: user.display_name, is_guest: !!user.is_guest }, 200, cors(env, req));
+    // Para invitados el email es un placeholder interno → no lo exponemos.
+    return json({ id: user.id, email: user.is_guest ? null : user.email, display_name: user.display_name, is_guest: !!user.is_guest }, 200, cors(env, req));
   }
   if (p === '/api/auth/logout' && method === 'POST') {
     const tok = bearerToken(req);
