@@ -25,29 +25,40 @@
 
   <main class="screen">
 
-    <!-- LOGIN / SIGNUP (multiusuario) -->
+    <!-- BANNER SUPERIOR ÚNICO (M10): prioridad actualización > registro -->
+    <div class="top-banner update" x-show="activeBanner === 'update' && view !== 'login' && view !== 'onboarding'" x-cloak>
+      <span>Hay una actualización disponible.</span>
+      <button type="button" @click="applyUpdate()">Recargar</button>
+    </div>
+    <div class="top-banner register" x-show="activeBanner === 'register' && view !== 'login' && view !== 'onboarding'" x-cloak>
+      <span>Estás usando una cuenta temporal. Regístrate para no perder tus datos.</span>
+      <span class="banner-actions">
+        <button type="button" class="primary" @click="openRegister()">Registrarme</button>
+        <button type="button" class="ghost" @click="snoozeRegister()">Más tarde</button>
+      </span>
+    </div>
+
+    <!-- LOGIN / REGISTRO (multiusuario) -->
     <section x-show="view === 'login'" class="view login-view" x-cloak>
       <div class="onboard-hero">
         <div class="onboard-logo" aria-hidden="true">💪</div>
         <h1 class="onboard-title">Evolvea</h1>
-        <p class="onboard-sub muted" x-text="auth.mode === 'login' ? 'Inicia sesión para continuar' : 'Crea tu cuenta'"></p>
+        <p class="onboard-sub muted" x-text="auth.mode === 'login' ? 'Inicia sesión' : 'Crea tu cuenta para guardar tus datos'"></p>
       </div>
-      <form class="login-form" @submit.prevent="auth.mode === 'login' ? doLogin() : doSignup()">
+      <form class="login-form" @submit.prevent="auth.mode === 'login' ? doLogin() : doRegister()">
         <input type="email" inputmode="email" autocomplete="email" placeholder="Email"
                x-model="auth.email" :disabled="auth.busy" required>
-        <input type="password" autocomplete="current-password" placeholder="Contraseña (mín. 8)"
-               x-model="auth.password" :disabled="auth.busy" required minlength="8">
-        <input x-show="auth.mode === 'signup'" type="text" autocomplete="nickname" placeholder="Nombre (opcional)"
-               x-model="auth.displayName" :disabled="auth.busy">
+        <input type="password" :autocomplete="auth.mode === 'login' ? 'current-password' : 'new-password'"
+               placeholder="Contraseña (mín. 8)" x-model="auth.password" :disabled="auth.busy" required minlength="8">
         <p class="login-error" x-show="auth.error" x-text="auth.error"></p>
         <button type="submit" class="btn-primary" :disabled="auth.busy"
                 x-text="auth.busy ? '…' : (auth.mode === 'login' ? 'Entrar' : 'Crear cuenta')"></button>
       </form>
       <button type="button" class="login-toggle" :disabled="auth.busy"
-              @click="auth.mode = (auth.mode === 'login' ? 'signup' : 'login'); auth.error = ''"
+              @click="auth.mode = (auth.mode === 'login' ? 'register' : 'login'); auth.error = ''"
               x-text="auth.mode === 'login' ? '¿No tienes cuenta? Crear una' : '¿Ya tienes cuenta? Entrar'"></button>
-      <button type="button" class="login-legacy muted" :disabled="auth.busy" @click="useLegacyToken()">
-        Entrar como usuario legado (token)
+      <button type="button" class="login-legacy muted" :disabled="auth.busy" @click="continueAsGuest()">
+        Entrar sin cuenta (temporal)
       </button>
     </section>
 
@@ -2730,8 +2741,10 @@
         <button class="link-btn" @click="doLogout()" title="Cerrar sesión"
                 x-show="auth.user">Salir</button>
       </header>
-      <p class="muted" style="padding:0 16px" x-show="auth.user"
-         x-text="'Sesión: ' + (auth.user?.email || auth.user?.display_name || 'usuario')"></p>
+      <div class="settings-account" x-show="auth.user">
+        <span class="muted" x-text="'Sesión iniciada como ' + (auth.user?.email || auth.user?.display_name || 'usuario')"></span>
+        <button type="button" class="btn-logout" @click="doLogout()">Cerrar sesión</button>
+      </div>
 
       <!-- Selector móvil (solo <960px) -->
       <select class="settings-mobile-nav" x-model="settingsSection">
@@ -3035,6 +3048,6 @@
     </nav>
   </main>
 
-  <script type="module" src="/js/app.js?v=115"></script>
+  <script type="module" src="/js/app.js?v=118"></script>
 </body>
 </html>

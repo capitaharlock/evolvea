@@ -26,10 +26,13 @@ export function makeApi(baseUrl) {
   return {
     health: () => call('/api/health'),
     // Auth multiusuario
+    guest: () => call('/api/auth/guest', { method: 'POST' }),
     signup: (email, password, display_name) => call('/api/auth/signup', { method: 'POST', body: JSON.stringify({ email, password, display_name }) }),
+    claim: (email, password, display_name) => call('/api/auth/claim', { method: 'POST', body: JSON.stringify({ email, password, display_name }) }),
     login: (email, password) => call('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     logout: () => call('/api/auth/logout', { method: 'POST' }),
     me: () => call('/api/auth/me'),
+    version: () => call('/api/version'),
     getProfile: () => call('/api/profile'),
     saveProfile: (p) => call('/api/profile', { method: 'POST', body: JSON.stringify(p) }),
     saveGarminCreds: (email, password) => call('/api/garmin/credentials', { method: 'POST', body: JSON.stringify({ email, password }) }),

@@ -4558,3 +4558,21 @@ details ul { padding-left: 16px; }
 .login-toggle { margin-top: 14px; background: none; border: none; color: var(--accent, #4ade80);
   cursor: pointer; font-size: 14px; }
 .login-legacy { margin-top: 4px; background: none; border: none; cursor: pointer; font-size: 12px; }
+
+/* ── Cuenta / cerrar sesión en Ajustes ── */
+.settings-account { display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
+  padding: 12px 16px 4px; }
+.btn-logout { padding: 12px 18px; border: 1px solid #f8717155; border-radius: 12px;
+  background: #f871711a; color: #f87171; font-weight: 600; cursor: pointer; width: 100%; max-width: 320px; }
+.btn-logout:active { background: #f8717130; }
+
+/* ── Banner superior único (update / registro) ── */
+.top-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; font-size: 14px; position: sticky; top: 0; z-index: 50; }
+.top-banner.update { background: #2563eb; color: #fff; }
+.top-banner.register { background: #1f2937; color: #e5e7eb; border-bottom: 1px solid #374151; }
+.top-banner button { border: none; border-radius: 8px; padding: 7px 12px; font-weight: 600; cursor: pointer; }
+.top-banner.update button { background: #fff; color: #2563eb; }
+.top-banner .banner-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.top-banner .primary { background: var(--accent, #4ade80); color: #06210f; }
+.top-banner .ghost { background: transparent; color: #9ca3af; }

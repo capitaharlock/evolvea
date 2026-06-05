@@ -8,7 +8,6 @@ import { detectGap, reconstructGap, findGaps, reconstructSessionGaps, GAP_THRESH
 import { bleHr } from '/js/ble-hr.js';
 
 const API_BASE = 'https://evolvea-api.rjj.workers.dev';
-const PRECONFIG_TOKEN = '63f980d5d0c052a0d92c07bf7504295fa9e6e9d525cfa24c6a8b2bab351b1c51';
 
 const api = makeApi(API_BASE);
 
@@ -160,8 +159,12 @@ function appComponent() {
     appVersion: (typeof window !== 'undefined' && window.APP_VERSION) || { version: 'dev', builtAt: new Date().toISOString() },
     view: 'home',
     loaded: false,
-    // Auth multiusuario: si no hay sesión válida, view='login' bloquea la app.
-    auth: { user: null, mode: 'login', email: '', password: '', displayName: '', error: '', busy: false },
+    // Auth multiusuario. Nadie está obligado a registrarse: sin token se crea un
+    // invitado. mode: 'login' | 'register' (claim). showLogin controla la vista.
+    auth: { user: null, mode: 'register', email: '', password: '', displayName: '', error: '', busy: false },
+    // Banner superior único (M10). Prioridad: update > register.
+    bannerDismissed: false,           // register snooze en runtime (además del localStorage 24h)
+    update: { available: false, latest: null },
     // Tick reactivo cada segundo (ver init). Permite que los getters dependientes
     // del reloj (banner de actividad activa en Home) se actualicen sin tener que
     // mantener intervalos por componente.
@@ -448,22 +451,26 @@ function appComponent() {
     async init() {
       try {
         registerSW().catch(() => {});
-        // Multiusuario: valida la sesión. Sin token o token inválido → pantalla login.
-        // Si la app pierde la sesión en cualquier momento (401), api.js emite este evento.
+        // Si la app pierde la sesión (401 mid-sesión), volvemos a login (no auto-invitado
+        // para no cambiar de cuenta en silencio ni hacer bucles).
         window.addEventListener('auth:unauthorized', () => {
           this.auth.user = null;
           this.view = 'login';
         });
-        const ok = await this._checkSession();
+        // Multiusuario sin fricción: valida el token o crea un invitado. Nadie
+        // está obligado a registrarse para entrar.
+        const ok = await this._ensureSession();
         if (!ok) {
-          this.view = 'login';
+          this.view = 'login';   // solo si ni siquiera se pudo crear invitado (offline)
           this.loaded = true;
-          return; // no cargamos datos hasta autenticar
+          return;
         }
         try { await api.health(); } catch {}
         this.loadExerciseImages().catch(() => {});
         await this.loadAll();
         this.loaded = true;
+        // Chequeo de versión (1/día) + recordatorio de registro a invitados.
+        this.checkVersion().catch(() => {});
         // Tick global cada segundo. Lo usan los getters reactivos de tiempo
         // transcurrido (banner de actividad activa en Home, etc.). Coste irrisorio.
         this.nowMs = Date.now();
@@ -520,25 +527,35 @@ function appComponent() {
       }
     },
 
-    // ── AUTH (multiusuario) ──
+    // ── AUTH (multiusuario + invitados) ──
+    get isGuest() { return !!this.auth.user?.is_guest; },
     // Valida el token actual contra /api/auth/me. Devuelve true si hay sesión.
     async _checkSession() {
       if (!getToken()) return false;
       try {
-        const me = await api.me();
-        this.auth.user = me;
+        this.auth.user = await api.me();
         return true;
       } catch {
         clearToken();
         return false;
       }
     },
+    // Garantiza una sesión: usa el token válido o crea un invitado anónimo.
+    async _ensureSession() {
+      if (await this._checkSession()) return true;
+      clearToken();
+      try {
+        const res = await api.guest();
+        setToken(res.token);
+        this.auth.user = res.user;
+        return true;
+      } catch { return false; }
+    },
     async _afterAuth(res) {
-      // Tras login/signup: guarda token, carga datos y entra en la app.
+      // Tras login: guarda token nuevo, recarga datos de esa cuenta y entra.
       setToken(res.token);
       this.auth.user = res.user;
-      this.auth.password = '';
-      this.auth.error = '';
+      this.auth.password = ''; this.auth.error = '';
       this.loaded = false;
       try { await api.health(); } catch {}
       this.loadExerciseImages().catch(() => {});
@@ -558,34 +575,80 @@ function appComponent() {
         this.auth.error = e.message || 'No se pudo iniciar sesión';
       } finally { this.auth.busy = false; }
     },
-    async doSignup() {
+    // Registro = claim: el invitado actual fija email+password conservando sus datos.
+    // (Si por algún motivo no hubiera invitado, cae a signup.)
+    async doRegister() {
       const email = (this.auth.email || '').trim();
       const pw = this.auth.password || '';
       if (!email || pw.length < 8) { this.auth.error = 'Email válido y contraseña ≥ 8 caracteres'; return; }
       this.auth.busy = true; this.auth.error = '';
       try {
-        const res = await api.signup(email, pw, (this.auth.displayName || '').trim() || undefined);
-        await this._afterAuth(res);
+        if (this.isGuest) {
+          const { user } = await api.claim(email, pw, (this.auth.displayName || '').trim() || undefined);
+          this.auth.user = user;             // mismo token/sesión, ahora cuenta real
+        } else {
+          await this._afterAuth(await api.signup(email, pw, (this.auth.displayName || '').trim() || undefined));
+        }
+        this.auth.password = '';
+        this.view = 'home';
       } catch (e) {
-        this.auth.error = e.message || 'No se pudo crear la cuenta';
+        this.auth.error = e.message || 'No se pudo registrar';
       } finally { this.auth.busy = false; }
     },
     async doLogout() {
+      if (this.isGuest && !confirm('Tu cuenta es temporal (sin registrar). Si cierras sesión perderás el acceso a estos datos. ¿Continuar?')) return;
       try { await api.logout(); } catch {}
       clearToken();
       this.auth.user = null;
       this.auth.email = ''; this.auth.password = '';
+      this.auth.mode = 'login';
       this.view = 'login';
     },
-    // Acceso rápido como usuario legado (token preconfigurado → usuario id=1).
-    // Útil en local/single-machine para no perder acceso a los datos previos.
-    async useLegacyToken() {
+    // Desde la pantalla de login: continuar sin cuenta (crea invitado).
+    async continueAsGuest() {
       this.auth.busy = true; this.auth.error = '';
-      setToken(PRECONFIG_TOKEN);
-      const ok = await this._checkSession();
-      if (ok) { await this._afterAuth({ token: PRECONFIG_TOKEN, user: this.auth.user }); }
-      else { clearToken(); this.auth.error = 'Token legado no válido en este servidor'; }
+      const ok = await this._ensureSession();
       this.auth.busy = false;
+      if (ok) { this.loaded = false; await this.loadAll(); this.loaded = true; this.view = localStorage.getItem('permissionsAsked') ? 'home' : 'onboarding'; }
+      else this.auth.error = 'Sin conexión';
+    },
+
+    // ── VERSIÓN / BANNER (M10 + M11) ──
+    // Comprueba 1/día si la versión del servidor difiere de la nuestra → update.
+    async checkVersion() {
+      const KEY = 'lastVersionCheck';
+      const last = Number(localStorage.getItem(KEY) || 0);
+      if (Date.now() - last < 20 * 3600 * 1000) return;  // throttle ~1/día
+      try {
+        const { version } = await api.version();
+        localStorage.setItem(KEY, String(Date.now()));
+        if (version && version !== this.appVersion.version) {
+          this.update.available = true; this.update.latest = version;
+        }
+      } catch {}
+    },
+    applyUpdate() {
+      // Network-first SW: una recarga baja el código nuevo. Forzamos update del SW.
+      try { navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {}); } catch {}
+      location.reload();
+    },
+    // Banner único con prioridad: actualización > registro.
+    get activeBanner() {
+      if (this.update.available) return 'update';
+      if (this.isGuest && !this.bannerDismissed && this._guestReminderDue()) return 'register';
+      return null;
+    },
+    _guestReminderDue() {
+      const snooze = Number(localStorage.getItem('guestReminderSnooze') || 0);
+      return Date.now() - snooze > 24 * 3600 * 1000;  // re-aparece cada 24h
+    },
+    snoozeRegister() {
+      localStorage.setItem('guestReminderSnooze', String(Date.now()));
+      this.bannerDismissed = true;
+    },
+    openRegister() {
+      this.auth.mode = 'register'; this.auth.error = ''; this.auth.email = ''; this.auth.password = '';
+      this.view = 'login';
     },
 
     // ── ROUTER (hash-based) ──
@@ -5088,8 +5151,8 @@ window.app = appComponent;
 
 // Versión deployada (incrementar al hacer deploy)
 window.APP_VERSION = {
-  version: 'v115',
-  builtAt: '2026-05-31T01:00:00Z',
+  version: 'v118',
+  builtAt: '2026-06-05T12:00:00Z',
 };
 
 // Directiva Alpine para number count-up: x-num="value"
