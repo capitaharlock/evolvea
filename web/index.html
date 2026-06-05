@@ -528,7 +528,11 @@
              Fila 2: kcal · P/C/G
              Fila 3: barra calidad + razón · editar/borrar
              Form inline al pulsar editar (debajo). -->
-        <div class="nut-details" x-show="nutDetailsOpen" x-transition>
+        <div class="nut-details nut-meals-overlay" x-show="nutDetailsOpen" x-cloak>
+          <div class="nmo-bar">
+            <span class="nmo-title">Comidas de hoy · <strong x-text="todayMealsReversed.length"></strong></span>
+            <button type="button" class="nmo-close" @click="nutDetailsOpen = false" aria-label="Cerrar">✕</button>
+          </div>
           <ul class="meal-list">
             <template x-for="m in todayMealsReversed" :key="m.id">
               <li class="meal-item" :class="{ 'is-pending': m.status === 'pending', 'is-failed': m.status === 'failed', 'is-editing': mealEdit?.id === m.id }">
@@ -600,6 +604,7 @@
               Aún no has registrado comidas hoy.
             </li>
           </ul>
+          <button type="button" class="nmo-close-bottom" @click="nutDetailsOpen = false">← Volver</button>
         </div>
       </div>
 
@@ -677,7 +682,13 @@
           <button type="button" class="nut-mic-btn" :class="{ recording: audio.recording }"
                   @click="toggleMic()" x-show="audio.supported"
                   :title="audio.recording ? 'Detener micro' : 'Dictar comida'">
-            <span x-text="audio.recording ? '⏹' : '🎙'" style="pointer-events:none"></span>
+            <svg x-show="!audio.recording" class="mic-ico" viewBox="0 0 24 24" aria-hidden="true" style="pointer-events:none">
+              <rect x="9" y="2" width="6" height="11" rx="3" fill="currentColor"/>
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              <line x1="12" y1="17.5" x2="12" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              <line x1="8.5" y1="21" x2="15.5" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+            <span x-show="audio.recording" class="mic-stop" style="pointer-events:none"></span>
           </button>
         </div>
 
@@ -701,6 +712,23 @@
                   :disabled="(!cam.preview && !textInput.trim()) || coachInline.loading">
             <span x-text="coachInline.loading ? '🤖 Pensando…' : '🤖 Recomiéndame'"></span>
           </button>
+        </div>
+
+        <!-- Últimos registros: aparece 2 min tras guardar y se oculta solo -->
+        <div class="card recent-readings" x-show="camTab === 'capture' && recent.visible && todayMealsReversed.length" x-transition x-cloak>
+          <div class="rr-head">
+            <span class="muted small">Últimos registros</span>
+            <button type="button" class="rr-x" @click="recent.visible = false" aria-label="Ocultar">✕</button>
+          </div>
+          <ul class="rr-list">
+            <template x-for="m in todayMealsReversed.slice(0, 3)" :key="m.id">
+              <li class="rr-item">
+                <span class="rr-time" x-text="formatTime(m.eaten_at)"></span>
+                <span class="rr-title" x-text="m.status === 'pending' ? '⏳ ' + (m.description || 'Procesando…') : (m.description || 'Comida')"></span>
+                <span class="rr-kcal" x-show="m.status !== 'pending'"><strong x-text="Math.round(m.calories || 0)"></strong> kcal</span>
+              </li>
+            </template>
+          </ul>
         </div>
 
         <!-- Pista de uso para coach -->
@@ -3048,6 +3076,6 @@
     </nav>
   </main>
 
-  <script type="module" src="/js/app.js?v=118"></script>
+  <script type="module" src="/js/app.js?v=119"></script>
 </body>
 </html>

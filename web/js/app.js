@@ -419,7 +419,10 @@ function appComponent() {
       ghostMapVisible: false, // mapa oculto por defecto, se muestra con botón
     },
     camTab: 'capture', // 'capture' | 'coach' | 'evaluation'
-    nutDetailsOpen: false, // expande la lista de comidas dentro del card "Hoy"
+    nutDetailsOpen: false, // abre la lista de comidas a pantalla completa (overlay)
+    // Tras registrar una comida, mostramos un resumen de "últimos registros"
+    // durante 2 min y luego se oculta solo.
+    recent: { visible: false, _timer: null },
     coachInline: { result: '', html: '', loading: false, error: '' },
     // Refinamiento inline de una comida: { id, text, eaten_at, saving, error }
     mealEdit: null,
@@ -1816,11 +1819,19 @@ function appComponent() {
         // Reset para grabar la siguiente sin esperar
         this._resetCaptureUI();
         this._startMealPolling();
+        this._showRecent();
       } catch (e) {
         this.cam.error = e.message;
       } finally {
         this.cam.saving = false;
       }
+    },
+
+    // Muestra el resumen de últimos registros y lo oculta a los 2 minutos.
+    _showRecent() {
+      this.recent.visible = true;
+      if (this.recent._timer) clearTimeout(this.recent._timer);
+      this.recent._timer = setTimeout(() => { this.recent.visible = false; }, 120000);
     },
 
     _resetCaptureUI() {
@@ -5151,7 +5162,7 @@ window.app = appComponent;
 
 // Versión deployada (incrementar al hacer deploy)
 window.APP_VERSION = {
-  version: 'v118',
+  version: 'v119',
   builtAt: '2026-06-05T12:00:00Z',
 };
 

@@ -11,7 +11,7 @@ import { sendWebPush } from './push.js';
 
 // Versión desplegada. Debe coincidir con web/js/app.js window.APP_VERSION.
 // El cliente consulta /api/version (1/día) y si difiere muestra banner de update.
-const APP_VERSION = 'v118';
+const APP_VERSION = 'v119';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {

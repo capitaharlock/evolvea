@@ -4576,3 +4576,52 @@ details ul { padding-left: 16px; }
 .top-banner .banner-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .top-banner .primary { background: var(--accent, #4ade80); color: #06210f; }
 .top-banner .ghost { background: transparent; color: #9ca3af; }
+
+/* ===== Nutrición: lista de comidas a pantalla completa (overlay) ===== */
+.nut-meals-overlay {
+  position: fixed; inset: 0; z-index: 300;
+  margin: 0; border-top: none;
+  padding: 0 14px calc(20px + env(safe-area-inset-bottom));
+  background: var(--bg, #0c0f13);
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+.nmo-bar {
+  position: sticky; top: 0; z-index: 1;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: calc(12px + env(safe-area-inset-top)) 2px 12px;
+  background: var(--bg, #0c0f13);
+  border-bottom: 1px solid var(--border, #232a33);
+}
+.nmo-title { font-size: 16px; font-weight: 600; }
+.nmo-close {
+  width: 40px; height: 40px; flex-shrink: 0;
+  border-radius: 10px; border: 1px solid var(--border, #2a313b);
+  background: var(--card, #1a1f26); color: var(--text); font-size: 17px; cursor: pointer;
+}
+.nmo-close-bottom {
+  width: 100%; margin: 14px 0 8px; padding: 14px;
+  border-radius: 12px; border: 1px solid var(--border, #2a313b);
+  background: var(--card, #1a1f26); color: var(--text); font-weight: 600; font-size: 15px; cursor: pointer;
+}
+.nut-meals-overlay .meal-list { margin-top: 10px; }
+
+/* ===== Micro: silueta blanca sobre fondo negro (estilo Evolvea) ===== */
+.nut-mic-btn { background: #0a0a0a; color: #fff; border-color: #0a0a0a; }
+.nut-mic-btn .mic-ico { width: 24px; height: 24px; }
+.nut-mic-btn.recording { background: #1a0a0a; }
+.mic-stop { width: 16px; height: 16px; border-radius: 3px; background: #ff5e5e; display: inline-block; }
+
+/* ===== Botón Guardar más compacto (padding superior = laterales) ===== */
+.nut-save-btn { padding: 12px 14px; min-height: 0; font-size: 15px; margin-top: 0; }
+.nut-cancel-btn { padding: 12px 14px; min-height: 0; font-size: 14px; }
+.nut-actions { padding-top: 4px; }
+
+/* ===== Últimos registros (panel temporal tras guardar) ===== */
+.recent-readings { margin-top: 10px; padding: 12px 14px; }
+.rr-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.rr-x { background: none; border: none; color: var(--muted); font-size: 14px; cursor: pointer; padding: 2px 6px; }
+.rr-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.rr-item { display: flex; align-items: baseline; gap: 8px; font-size: 14px; }
+.rr-time { color: var(--muted); font-size: 12px; flex-shrink: 0; width: 42px; }
+.rr-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rr-kcal { color: var(--muted); font-size: 13px; flex-shrink: 0; }
