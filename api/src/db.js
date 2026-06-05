@@ -25,8 +25,22 @@ export class DB {
   }
   async createUser(email, displayName, passwordHash) {
     return this.d1.prepare(
-      `INSERT INTO users (email, display_name, password_hash) VALUES (?, ?, ?) RETURNING *`,
+      `INSERT INTO users (email, display_name, password_hash, is_guest) VALUES (?, ?, ?, 0) RETURNING *`,
     ).bind(email, displayName || null, passwordHash).first();
+  }
+  // Crea un usuario invitado (anónimo): sin email ni password.
+  async createGuestUser() {
+    return this.d1.prepare(
+      `INSERT INTO users (is_guest) VALUES (1) RETURNING *`,
+    ).first();
+  }
+  // Convierte un invitado en cuenta real conservando su id (y por tanto sus datos).
+  // Devuelve la fila actualizada, o null si el usuario no era invitado.
+  async claimUser(userId, email, displayName, passwordHash) {
+    return this.d1.prepare(
+      `UPDATE users SET email = ?, password_hash = ?, display_name = COALESCE(?, display_name), is_guest = 0
+        WHERE id = ? AND is_guest = 1 RETURNING *`,
+    ).bind(email, passwordHash, displayName || null, userId).first();
   }
   async touchLogin(userId) {
     await this.d1.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").bind(userId).run();

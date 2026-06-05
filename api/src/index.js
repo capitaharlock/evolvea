@@ -9,6 +9,10 @@ import { generatePlan, getPlan } from './pt-engine.js';
 import { callCoach, parseNutrition, parseNutritionFromImage, nutritionCoachSuggest, buildContext, editGymSessionWithLLM } from './coach.js';
 import { sendWebPush } from './push.js';
 
+// Versión desplegada. Debe coincidir con web/js/app.js window.APP_VERSION.
+// El cliente consulta /api/version (1/día) y si difiere muestra banner de update.
+const APP_VERSION = 'v118';
+
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
     status,
@@ -154,7 +158,8 @@ async function resolveUser(req, env, db) {
   return await db.getUserBySession(tok);
 }
 
-const SESSION_TTL_DAYS = 30;
+// Sesión de larga duración: una vez dentro no debe caducar en uso normal (~10 años).
+const SESSION_TTL_DAYS = 3650;
 
 // Día lógico empieza a las 03:00. Si son las 02:30 todavía es "ayer".
 const logicalDayStartISO = () => {
@@ -349,12 +354,26 @@ async function handle(req, env, ctx) {
   const method = req.method;
 
   if (method === 'OPTIONS') return new Response(null, { headers: cors(env, req) });
-  if (p === '/api/health') return json({ ok: true }, 200, cors(env, req));
+  if (p === '/api/health') return json({ ok: true, version: APP_VERSION }, 200, cors(env, req));
+  // Versión actual desplegada (público, sin auth) — el cliente la compara con la suya.
+  if (p === '/api/version') return json({ version: APP_VERSION }, 200, cors(env, req));
 
   if (!env.DB) return json({ error: 'D1 binding "DB" no configurado' }, 500, cors(env, req));
   const db = new DB(env.DB);
 
-  // ── Auth pública (signup/login): sin sesión previa, rate-limit por IP ──────
+  // ── Auth pública (guest/signup/login): sin sesión previa, rate-limit por IP ──────
+  // Invitado anónimo: nadie está obligado a registrarse. Crea un user is_guest y
+  // su sesión; los datos persisten bajo ese user_id mientras dure el token.
+  if (p === '/api/auth/guest' && method === 'POST') {
+    const rl = checkRateLimit(req, 'auth');
+    if (!rl.ok) return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
+    const u = await db.createGuestUser();
+    await db.d1.prepare('INSERT OR IGNORE INTO profile (user_id, display_name) VALUES (?, ?)')
+      .bind(u.id, 'crack').run().catch(() => {});
+    const token = newSessionToken();
+    await db.createSession(token, u.id, new Date(Date.now() + SESSION_TTL_DAYS * 86400000).toISOString());
+    return json({ token, user: { id: u.id, email: null, display_name: u.display_name, is_guest: true } }, 200, cors(env, req));
+  }
   if (p === '/api/auth/signup' && method === 'POST') {
     const rl = checkRateLimit(req, 'auth');
     if (!rl.ok) return json({ error: 'too many requests' }, 429, { ...cors(env, req), 'Retry-After': String(rl.retryAfter) });
@@ -370,7 +389,7 @@ async function handle(req, env, ctx) {
       .bind(user.id, b.display_name || 'crack').run().catch(() => {});
     const token = newSessionToken();
     await db.createSession(token, user.id, new Date(Date.now() + SESSION_TTL_DAYS * 86400000).toISOString());
-    return json({ token, user: { id: user.id, email, display_name: user.display_name } }, 200, cors(env, req));
+    return json({ token, user: { id: user.id, email, display_name: user.display_name, is_guest: false } }, 200, cors(env, req));
   }
   if (p === '/api/auth/login' && method === 'POST') {
     const rl = checkRateLimit(req, 'auth');
@@ -384,7 +403,7 @@ async function handle(req, env, ctx) {
     const token = newSessionToken();
     await db.createSession(token, user.id, new Date(Date.now() + SESSION_TTL_DAYS * 86400000).toISOString());
     await db.touchLogin(user.id);
-    return json({ token, user: { id: user.id, email: user.email, display_name: user.display_name } }, 200, cors(env, req));
+    return json({ token, user: { id: user.id, email: user.email, display_name: user.display_name, is_guest: !!user.is_guest } }, 200, cors(env, req));
   }
 
   // ── Resolución de usuario para el resto de endpoints ──────────────────────
@@ -406,12 +425,26 @@ async function handle(req, env, ctx) {
   }
 
   if (p === '/api/auth/me' && method === 'GET') {
-    return json({ id: user.id, email: user.email, display_name: user.display_name }, 200, cors(env, req));
+    return json({ id: user.id, email: user.email, display_name: user.display_name, is_guest: !!user.is_guest }, 200, cors(env, req));
   }
   if (p === '/api/auth/logout' && method === 'POST') {
     const tok = bearerToken(req);
     if (tok && tok !== env.ACCESS_TOKEN) await db.deleteSession(tok);
     return json({ ok: true }, 200, cors(env, req));
+  }
+  // Claim: un invitado fija email+password y se convierte en cuenta real,
+  // conservando su mismo user_id (y por tanto todos sus datos).
+  if (p === '/api/auth/claim' && method === 'POST') {
+    if (!user.is_guest) return json({ error: 'esta cuenta ya está registrada' }, 409, cors(env, req));
+    const b = await safeBody(req); if (!b) return json({ error: 'json inválido' }, 400, cors(env, req));
+    const email = normalizeEmail(b.email);
+    const password = String(b.password || '');
+    if (!isValidEmail(email)) return json({ error: 'email inválido' }, 400, cors(env, req));
+    if (password.length < 8) return json({ error: 'la contraseña debe tener al menos 8 caracteres' }, 400, cors(env, req));
+    if (await db.getUserByEmail(email)) return json({ error: 'ese email ya está registrado' }, 409, cors(env, req));
+    const updated = await db.claimUser(user.id, email, b.display_name || null, await hashPassword(password));
+    if (!updated) return json({ error: 'no se pudo registrar' }, 409, cors(env, req));
+    return json({ user: { id: updated.id, email: updated.email, display_name: updated.display_name, is_guest: false } }, 200, cors(env, req));
   }
 
   // --- Profile ---
