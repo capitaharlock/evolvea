@@ -14,10 +14,10 @@ CREATE TABLE IF NOT EXISTS settings (
 -- ============================================================
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  email TEXT UNIQUE,                      -- NULL para invitados (anónimos)
+  email TEXT UNIQUE NOT NULL,             -- invitados: placeholder guest-<uuid>@guest.local
   display_name TEXT,
-  password_hash TEXT,                     -- NULL para invitados; pbkdf2$iters$saltB64$hashB64
-  is_guest INTEGER DEFAULT 0,             -- 1 = invitado sin email/password
+  password_hash TEXT NOT NULL,            -- invitados: 'guest' (nunca usado); reales: pbkdf2$...
+  is_guest INTEGER DEFAULT 0,             -- 1 = invitado anónimo (placeholder email/pw)
   created_at TEXT DEFAULT (datetime('now')),
   last_login_at TEXT
 );

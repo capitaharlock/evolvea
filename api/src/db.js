@@ -28,11 +28,13 @@ export class DB {
       `INSERT INTO users (email, display_name, password_hash, is_guest) VALUES (?, ?, ?, 0) RETURNING *`,
     ).bind(email, displayName || null, passwordHash).first();
   }
-  // Crea un usuario invitado (anónimo): sin email ni password.
+  // Crea un usuario invitado (anónimo). email/password son placeholder (NOT NULL);
+  // el invitado nunca hace login con ellos. Al hacer claim se sustituyen.
   async createGuestUser() {
+    const email = `guest-${crypto.randomUUID()}@guest.local`;
     return this.d1.prepare(
-      `INSERT INTO users (is_guest) VALUES (1) RETURNING *`,
-    ).first();
+      `INSERT INTO users (email, password_hash, is_guest) VALUES (?, 'guest', 1) RETURNING *`,
+    ).bind(email).first();
   }
   // Convierte un invitado en cuenta real conservando su id (y por tanto sus datos).
   // Devuelve la fila actualizada, o null si el usuario no era invitado.
