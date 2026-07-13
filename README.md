@@ -14,7 +14,7 @@ URLs:
 - **Frontend** (Cloudflare Pages): HTML + Alpine.js vanilla + Service Worker. Sin build, sin framework.
 - **Backend** (Cloudflare Workers): D1 (SQLite), cifrado AES-GCM para credenciales, cron cada 30 min, Web Push.
 - **Auth**: bearer token único, configurado en cliente la primera vez. Sin login UI clásico.
-- **LLM**: configurable en Ajustes → IA (Anthropic / OpenAI / DeepSeek / Gemini vía OpenRouter).
+- **LLM**: configurable en Ajustes → IA (Anthropic / OpenAI / DeepSeek / Gemini vía AIML API).
   DeepSeek por defecto para texto nutricional (barato y preciso); modelos vision para fotos.
 
 ```
@@ -45,7 +45,7 @@ npx wrangler d1 execute evolvea --remote --file ../d1/schema.sql
 ### 2. Secrets
 
 `api/.dev.vars` tiene los secrets locales (ACCESS_TOKEN, ENCRYPTION_KEY, VAPID,
-OPENROUTER_API_KEY). Sube todos al worker en producción:
+AIMLAPI_API_KEY). Sube todos al worker en producción:
 
 ```bash
 ./upload-secrets.sh

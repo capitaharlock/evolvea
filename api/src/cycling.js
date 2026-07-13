@@ -343,13 +343,34 @@ export class CyclingDB {
   async updateSegmentName(id, name) {
     await this.d1.prepare('UPDATE cycling_segment SET name = ? WHERE id = ? AND user_id = ?').bind(name, id, this.userId).run();
   }
+
+  // Rehace la geometría de un segmento existente (inicio/fin/distancia/trazado).
+  // El llamador debe lanzar backfill después para recalcular intentos y PR.
+  async updateSegmentGeometry(id, { start_lat, start_lng, end_lat, end_lng, distance_m, polyline }) {
+    await this.d1.prepare(
+      `UPDATE cycling_segment
+       SET start_lat = ?, start_lng = ?, end_lat = ?, end_lng = ?, distance_m = ?, polyline = ?
+       WHERE id = ? AND user_id = ?`,
+    ).bind(
+      start_lat, start_lng, end_lat, end_lng,
+      distance_m ?? null,
+      polyline ? JSON.stringify(polyline) : null,
+      id, this.userId,
+    ).run();
+  }
   async updateSessionName(id, name) {
     await this.d1.prepare('UPDATE cycling_session SET name = ? WHERE id = ? AND user_id = ?').bind(name, id, this.userId).run();
   }
 
   async listSegmentAttempts(segmentId) {
+    // Incluye temperatura y nombre de la sesión (JOIN) para mostrar las condiciones
+    // de cada intento en la ficha del segmento. Acotado por user_id en ambos lados.
     const { results } = await this.d1.prepare(
-      'SELECT * FROM cycling_segment_attempt WHERE segment_id = ? AND user_id = ? ORDER BY started_at DESC LIMIT 30',
+      `SELECT a.*, s.weather_temp_c AS temp_c, s.name AS session_name
+       FROM cycling_segment_attempt a
+       LEFT JOIN cycling_session s ON s.id = a.session_id AND s.user_id = a.user_id
+       WHERE a.segment_id = ? AND a.user_id = ?
+       ORDER BY a.started_at DESC LIMIT 50`,
     ).bind(segmentId, this.userId).all();
     return results;
   }
@@ -366,6 +387,22 @@ export function haversineKm(lat1, lon1, lat2, lon2) {
 
 function distMeters(lat1, lng1, lat2, lng2) {
   return haversineKm(lat1, lng1, lat2, lng2) * 1000;
+}
+
+// Distancia perpendicular (m) de un punto objetivo al tramo recto A–B, usando
+// proyección equirectangular local centrada en el objetivo (exacta a escala de
+// decenas de metros). Sirve para medir "cuánto se acerca la ruta a este punto".
+function segDistMeters(tLat, tLng, aLat, aLng, bLat, bLng) {
+  const rad = Math.PI / 180, R = 6371000;
+  const cosLat = Math.cos(tLat * rad);
+  const ax = (aLng - tLng) * rad * R * cosLat, ay = (aLat - tLat) * rad * R;
+  const bx = (bLng - tLng) * rad * R * cosLat, by = (bLat - tLat) * rad * R;
+  const vx = bx - ax, vy = by - ay;
+  const len2 = vx * vx + vy * vy;
+  let t = len2 ? -(ax * vx + ay * vy) / len2 : 0; // proyecta el origen (objetivo) sobre A–B
+  t = Math.max(0, Math.min(1, t));
+  const cx = ax + t * vx, cy = ay + t * vy;
+  return Math.sqrt(cx * cx + cy * cy);
 }
 
 // Mediana móvil simple, ignora nulls. Devuelve array de misma longitud.
@@ -411,20 +448,32 @@ async function fetchTempAt(lat, lng, isoTs) {
 
 // Encuentra todas las pasadas de un segmento dentro de un array de trackpoints.
 // Devuelve passes: [{ started_at, ended_at, time_sec, distance_m, avg_hr, max_hr, avg_speed_kmh }]
-function findSegmentPasses(trackpoints, seg, { thresholdM = 35 } = {}) {
+function findSegmentPasses(trackpoints, seg, { thresholdM = 25 } = {}) {
   const out = [];
   if (!trackpoints?.length || seg.start_lat == null || seg.end_lat == null) return out;
   const tps = trackpoints;
+  // Distancia (m) a la MEJOR aproximación dentro de una "visita" que empieza en `from`.
+  // Mide la distancia PERPENDICULAR a la línea de la ruta (proyección sobre cada tramo),
+  // no al vértice más cercano: así el error de muestreo (puntos GPS espaciados) no cuenta
+  // y basta una tolerancia estrecha (~camino real), como en Strava/Komoot.
+  const bestApproach = (target, from) => {
+    let idx = -1, bestD = Infinity, entered = false;
+    for (let k = from; k < tps.length; k++) {
+      let d = distMeters(tps[k].lat, tps[k].lng, target[0], target[1]);
+      if (k > from) {
+        const de = segDistMeters(target[0], target[1], tps[k-1].lat, tps[k-1].lng, tps[k].lat, tps[k].lng);
+        if (de < d) d = de;
+      }
+      if (d <= thresholdM) { entered = true; if (d < bestD) { bestD = d; idx = k; } }
+      else if (entered) break; // entramos y ya nos alejamos → fin de esta visita
+    }
+    return idx;
+  };
   let i = 0;
   while (i < tps.length) {
-    const idxStart = tps.findIndex((p, k) => k >= i && distMeters(p.lat, p.lng, seg.start_lat, seg.start_lng) <= thresholdM);
+    const idxStart = bestApproach([seg.start_lat, seg.start_lng], i);
     if (idxStart === -1) break;
-    let idxEnd = -1;
-    for (let k = idxStart + 3; k < tps.length; k++) {
-      if (distMeters(tps[k].lat, tps[k].lng, seg.end_lat, seg.end_lng) <= thresholdM) {
-        idxEnd = k; break;
-      }
-    }
+    const idxEnd = bestApproach([seg.end_lat, seg.end_lng], idxStart + 3);
     if (idxEnd === -1) break;
     const slice = tps.slice(idxStart, idxEnd + 1);
     const tsZ = (t) => new Date(t + (String(t).endsWith('Z') ? '' : 'Z')).getTime();
@@ -437,7 +486,11 @@ function findSegmentPasses(trackpoints, seg, { thresholdM = 35 } = {}) {
     const speeds = slice.map((p) => p.speed_kmh).filter((x) => x != null && x >= 0);
     const avg_hr = hrs.length ? Math.round(hrs.reduce((a,b) => a+b, 0) / hrs.length) : null;
     const max_hr = hrs.length ? Math.max(...hrs) : null;
-    const avg_speed_kmh = time_sec > 0 ? Math.round((distM / 1000) / (time_sec / 3600) * 10) / 10 : null;
+    // Media sobre la distancia CANÓNICA del tramo (misma para todas las pasadas) para
+    // que el ranking por tiempo sea coherente con la media: mejor tiempo ⇒ mejor media.
+    // (Usar la distancia medida de cada pasada la hace variar con el ruido GPS.)
+    const avgDistM = seg.distance_m || distM;
+    const avg_speed_kmh = time_sec > 0 ? Math.round((avgDistM / 1000) / (time_sec / 3600) * 10) / 10 : null;
     const max_speed_kmh = speeds.length ? Math.round(Math.max(...speeds) * 10) / 10 : null;
     out.push({
       started_at: slice[0].ts, ended_at: slice[slice.length-1].ts,

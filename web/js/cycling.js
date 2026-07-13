@@ -40,6 +40,7 @@ export const cyclingApi = {
   backfillSegment: (id) => call(`/api/cycling/segments/${id}/backfill`, { method: 'POST' }),
   processSession: (id) => call(`/api/cycling/session/${id}/process`, { method: 'POST' }),
   updateSegmentName: (id, name) => call(`/api/cycling/segments/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  updateSegmentGeometry: (id, data) => call(`/api/cycling/segments/${id}/geometry`, { method: 'PATCH', body: JSON.stringify(data) }),
   updateSessionName: (id, name) => call(`/api/cycling/session/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
 };
 

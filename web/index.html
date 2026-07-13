@@ -14,7 +14,7 @@
   <link rel="alternate icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=115">
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch.png?v=115">
   <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=115">
-  <link rel="stylesheet" href="/css/app.css?v=115">
+  <link rel="stylesheet" href="/css/app.css?v=130">
 </head>
 <body x-data="app">
   <!-- Pull-to-refresh indicator -->
@@ -2061,12 +2061,57 @@
           <p class="muted small" x-show="cycReadinessError" x-text="cycReadinessError"></p>
         </div>
 
-        <h3>Histórico</h3>
-        <button type="button" class="secondary" @click="cyc.sub = 'history'; loadCyclingHistory()">Ver rutas anteriores</button>
+        <!-- Rutas (izda) y Segmentos (dcha): dos columnas en pantalla ancha, apiladas en móvil -->
+        <div class="cyc-cols">
 
-        <h3>Segmentos</h3>
-        <p class="muted small">Crea segmentos desde rutas anteriores. Al pasar por ellos en una ruta nueva, se registrará el tiempo y se comparará con tu PR.</p>
-        <button type="button" class="secondary" @click="openSegmentsView()">Ver / crear segmentos</button>
+          <!-- Columna RUTAS -->
+          <section class="cyc-col">
+            <div class="cyc-col-head">
+              <h3>Rutas</h3>
+              <button type="button" class="link-btn" x-show="(cyc.sessions?.length || 0) > 6"
+                      @click="cyc.sub = 'history'; loadCyclingHistory()">Ver todas →</button>
+            </div>
+            <template x-for="r in (cyc.sessions || []).slice(0, 6)" :key="r.id">
+              <div class="card history-row">
+                <div style="flex:1; min-width:0; cursor:pointer" @click="openCyclingDetail(r.id)">
+                  <div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap">
+                    <strong x-text="r.name || new Date(r.started_at + 'Z').toLocaleDateString('es-ES', {weekday:'short', day:'numeric', month:'short'})"></strong>
+                    <span class="muted small" x-show="r.locality" x-text="'· ' + r.locality"></span>
+                  </div>
+                  <div class="muted small" style="margin-top:4px">
+                    <span x-text="formatKm(r.distance_km || 0)"></span> km ·
+                    <span x-text="formatSec(r.duration_sec || 0)"></span>
+                    <template x-if="r.avg_speed_kmh"><span> · <span x-text="(+r.avg_speed_kmh).toFixed(1)"></span> km/h</span></template>
+                  </div>
+                </div>
+                <button class="link-btn danger" @click.stop="deleteCyclingSession(r.id)" title="Borrar ruta">🗑</button>
+              </div>
+            </template>
+            <div class="card muted small" x-show="!cyc.sessions?.length">Sin rutas todavía. Pulsa <strong>Empezar ruta</strong>.</div>
+          </section>
+
+          <!-- Columna SEGMENTOS -->
+          <section class="cyc-col">
+            <div class="cyc-col-head">
+              <h3>Segmentos</h3>
+              <button type="button" class="link-btn accent" @click="openSegmentCreate()">+ Crear</button>
+            </div>
+            <template x-for="s in cyc.segments" :key="s.id">
+              <button type="button" class="seg-card" @click="openSegmentDetail(s.id)">
+                <div class="seg-card-title" x-text="s.name || 'Segmento'"></div>
+                <div class="seg-card-vals">
+                  <div class="scv"><span class="scv-num" x-text="(s.distance_m/1000).toFixed(2)"></span><span class="scv-u">km</span></div>
+                  <div class="scv"><span class="scv-num" x-show="s.pr_time_sec" x-text="formatSec(s.pr_time_sec)"></span><span class="scv-num" x-show="!s.pr_time_sec">–</span><span class="scv-u">PR</span></div>
+                  <div class="scv"><span class="scv-num" x-text="s.attempts || 0"></span><span class="scv-u">int.</span></div>
+                </div>
+              </button>
+            </template>
+            <div class="card muted small" x-show="!cyc.segments?.length">
+              Sin segmentos. Pulsa <strong>+ Crear</strong> y elige una ruta anterior.
+            </div>
+          </section>
+
+        </div>
 
         <!-- Estado pulsera BLE (movido al fondo: menos prioridad visual) -->
         <h3 style="margin-top:20px">Pulsera HR</h3>
@@ -2091,44 +2136,12 @@
       <div x-show="cyc.sub === 'segments'">
         <header class="topbar">
           <button class="link-btn" @click="cyc.sub = 'menu'" aria-label="volver">←</button>
-          <h2>Segmentos</h2>
+          <h2 x-text="cyc.segEdit.editSegId ? 'Rehacer trazado' : 'Crear segmento'"></h2>
           <span style="width:40px"></span>
         </header>
 
-        <!-- Bloque 1: segmentos existentes -->
-        <h3 style="margin-top:8px">Tus segmentos</h3>
-        <div class="segments-list" x-show="cyc.segments?.length">
-          <template x-for="s in cyc.segments" :key="s.id">
-            <div class="card segment-row">
-              <div style="flex:1; min-width:0">
-                <div class="segment-name-row">
-                  <strong class="segment-name" x-show="!s._editing" x-text="s.name || 'Segmento'"></strong>
-                  <input type="text" x-show="s._editing" class="segment-name-input" x-model="s.name"
-                         @keydown.enter="saveSegmentName(s)" @keydown.escape="s._editing = false">
-                  <button class="link-btn" @click.stop="s._editing ? saveSegmentName(s) : startEditSegmentName(s)"
-                          :title="s._editing ? 'Guardar' : 'Renombrar'">
-                    <span x-text="s._editing ? '✓' : '✎'"></span>
-                  </button>
-                </div>
-                <div class="muted small seg-meta">
-                  <span x-show="s.distance_m"><strong x-text="(s.distance_m/1000).toFixed(2)"></strong> km</span>
-                  <span x-show="s.pr_time_sec">· PR <strong x-text="formatSec(s.pr_time_sec)"></strong></span>
-                  <span x-show="s.pr_time_sec && s.distance_m">· <strong x-text="((s.distance_m/1000)/(s.pr_time_sec/3600)).toFixed(1)"></strong> km/h media</span>
-                  <span>· <strong x-text="s.attempts || 0"></strong> intentos</span>
-                  <span x-show="s.pr_at">· <span x-text="new Date(s.pr_at + 'Z').toLocaleDateString('es-ES', {day:'numeric', month:'short', year:'numeric'})"></span></span>
-                </div>
-              </div>
-              <button class="link-btn danger" @click.stop="deleteSegment(s.id)" title="Borrar">🗑</button>
-            </div>
-          </template>
-        </div>
-        <div class="card muted small" x-show="!cyc.segments?.length">
-          Aún no hay segmentos. Elige una ruta abajo para crear el primero.
-        </div>
-
-        <!-- Bloque 2: picker de ruta (siempre visible, sin pasos intermedios) -->
-        <h3 style="margin-top:18px">Crear desde una ruta anterior</h3>
-        <p class="muted small">Ignoramos rutas de menos de 1 minuto o 500 m (suelen ser pruebas).</p>
+        <!-- Selección de ruta: elige una ruta anterior y marca inicio/fin sobre ella -->
+        <p class="muted small" style="margin-top:8px">Elige una ruta anterior para marcar sobre ella el inicio y el final del segmento. Ignoramos rutas de menos de 1 minuto o 500 m (suelen ser pruebas).</p>
         <template x-for="r in cyc.sessions.filter((s) => (s.duration_sec || 0) >= 60 && (s.distance_km || 0) >= 0.5)" :key="r.id">
           <div class="card history-row">
             <div style="flex:1; cursor:pointer" @click="openSegmentEditor(r.id)">
@@ -2150,11 +2163,104 @@
         </div>
       </div>
 
+      <!-- FICHA DE SEGMENTO: datos grandes + mapa + top-3 + intentos cronológicos -->
+      <div x-show="cyc.sub === 'segment-detail' && cyc.segDetail" class="seg-detail">
+        <header class="topbar">
+          <button class="link-btn" @click="cyc.sub = 'menu'; loadSegments()" aria-label="volver">←</button>
+          <div class="ride-title-wrap">
+            <strong x-show="!cyc.segDetail?._editing" class="ride-title" x-text="cyc.segDetail?.name || 'Segmento'"></strong>
+            <input type="text" x-show="cyc.segDetail?._editing" class="ride-title-input" x-model="cyc.segDetail.name"
+                   @keydown.enter="saveSegmentName(cyc.segDetail); cyc.segDetail._editing = false"
+                   @keydown.escape="cyc.segDetail._editing = false">
+            <button class="link-btn" :title="cyc.segDetail?._editing ? 'Guardar' : 'Renombrar'"
+                    @click="cyc.segDetail._editing ? (saveSegmentName(cyc.segDetail), cyc.segDetail._editing = false) : (cyc.segDetail._editing = true)">
+              <span x-text="cyc.segDetail?._editing ? '✓' : '✎'"></span>
+            </button>
+          </div>
+          <button class="link-btn danger" @click="deleteSegment(cyc.segDetail.id); cyc.sub = 'menu'" title="Borrar segmento">🗑</button>
+        </header>
+
+        <!-- Datos principales (grandes) -->
+        <div class="card seg-hero">
+          <div class="seg-hero-cell">
+            <div class="shc-num" x-text="cyc.segDetail?.distance_m ? (cyc.segDetail.distance_m/1000).toFixed(2) : '–'"></div>
+            <div class="shc-lbl">km</div>
+          </div>
+          <div class="seg-hero-cell">
+            <div class="shc-num accent" x-text="cyc.segDetail?.pr_time_sec ? formatSec(cyc.segDetail.pr_time_sec) : '–'"></div>
+            <div class="shc-lbl">PR</div>
+          </div>
+          <div class="seg-hero-cell">
+            <div class="shc-num" x-text="segPrSpeed"></div>
+            <div class="shc-lbl">km/h media PR</div>
+          </div>
+          <div class="seg-hero-cell">
+            <div class="shc-num" x-text="cyc.segDetail?.attempts || cyc.segAttempts.length || 0"></div>
+            <div class="shc-lbl">intentos</div>
+          </div>
+        </div>
+
+        <!-- Mapa del segmento -->
+        <div class="card seg-detail-map-card">
+          <div id="seg-detail-map" class="seg-detail-map"></div>
+        </div>
+        <div class="seg-detail-actions">
+          <button type="button" class="secondary" @click="recalcSegment(cyc.segDetail)">↻ Recalcular pasadas</button>
+          <button type="button" class="secondary" @click="startSegmentGeometryEdit(cyc.segDetail)">✏️ Rehacer trazado</button>
+        </div>
+
+        <!-- Dos columnas: mejores tiempos aislados | intentos cronológicos -->
+        <div class="seg-detail-cols">
+          <section class="seg-detail-col">
+            <h3>🏆 Mejores tiempos</h3>
+            <ol class="seg-best-list">
+              <template x-for="(a, i) in segTop3" :key="a.id">
+                <li :class="{ gold: i === 0 }">
+                  <span class="sb-rank" x-text="i + 1"></span>
+                  <span class="sb-time" x-text="formatSec(a.time_sec)"></span>
+                  <span class="sb-meta muted small">
+                    <span x-text="tsDate(a.started_at).toLocaleDateString('es-ES', {day:'numeric', month:'short', year:'numeric'})"></span>
+                    <span> · <span x-text="avgKmh(cyc.segDetail?.distance_m, a.time_sec)"></span> km/h</span>
+                    <span x-show="a.temp_c != null"> · <span x-text="Math.round(a.temp_c)"></span>°C</span>
+                  </span>
+                </li>
+              </template>
+            </ol>
+            <div class="card muted small" x-show="!segTop3.length">Aún sin intentos registrados.</div>
+          </section>
+
+          <section class="seg-detail-col">
+            <h3>Intentos</h3>
+            <ol class="seg-attempt-list">
+              <template x-for="a in cyc.segAttempts" :key="a.id">
+                <li :class="{ pr: a.is_pr }">
+                  <div class="sa-top">
+                    <span class="sa-time" x-text="formatSec(a.time_sec)"></span>
+                    <span class="pr-badge" x-show="a.is_pr">🏆 PR</span>
+                    <span class="sa-date muted small"
+                          x-text="tsDate(a.started_at).toLocaleDateString('es-ES', {day:'numeric', month:'short', year:'numeric'}) + ' · ' + tsDate(a.started_at).toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'})"></span>
+                  </div>
+                  <div class="sa-stats muted small">
+                    <span>💨 <span x-text="avgKmh(cyc.segDetail?.distance_m, a.time_sec)"></span> km/h</span>
+                    <span x-show="a.max_speed_kmh"> · ⚡ <span x-text="(+a.max_speed_kmh).toFixed(1)"></span></span>
+                    <span x-show="a.avg_hr"> · ♥ <span x-text="a.avg_hr"></span></span>
+                    <span x-show="a.temp_c != null"> · 🌡 <span x-text="Math.round(a.temp_c)"></span>°C</span>
+                  </div>
+                </li>
+              </template>
+            </ol>
+            <div class="card muted small" x-show="!cyc.segAttempts.length">
+              Aún no has pasado por este segmento en ninguna ruta guardada.
+            </div>
+          </section>
+        </div>
+      </div>
+
       <!-- EDITOR DE SEGMENTO (desktop: mapa enorme + columna izq; mobile: stack) -->
       <div x-show="cyc.sub === 'segment-edit'" class="seg-editor-v2">
         <header class="topbar seg-header">
           <button class="link-btn" @click="cyc.sub = 'segments'" aria-label="volver">←</button>
-          <h2>Crear segmento</h2>
+          <h2 x-text="cyc.segEdit.editSegId ? 'Rehacer trazado' : 'Crear segmento'"></h2>
           <span class="muted small seg-status"
                 x-text="cyc.segEdit.markingMode === 'start' ? '📍 Click en el mapa para marcar inicio' : cyc.segEdit.markingMode === 'end' ? '🏁 Click en el mapa para marcar final' : (cyc.segEdit.start && cyc.segEdit.end ? '✓ Inicio y final marcados' : 'Pulsa un botón para marcar')"></span>
         </header>
@@ -2231,9 +2337,9 @@
                 <div class="rk-time" x-text="formatSec(p.time_sec)"></div>
                 <div class="rk-data">
                   <div class="rk-date muted small">
-                    <span x-text="new Date(p.started_at + 'Z').toLocaleDateString('es-ES', {weekday:'short', day:'numeric', month:'short', year:'numeric'})"></span>
+                    <span x-text="tsDate(p.started_at).toLocaleDateString('es-ES', {weekday:'short', day:'numeric', month:'short', year:'numeric'})"></span>
                     ·
-                    <span x-text="new Date(p.started_at + 'Z').toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'})"></span>
+                    <span x-text="tsDate(p.started_at).toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'})"></span>
                   </div>
                   <div class="rk-stats">
                     <span class="rk-stat" x-show="p.avg_speed_kmh"><span class="rk-ico">💨</span> <span x-text="p.avg_speed_kmh"></span> <span class="rk-unit">km/h</span></span>
@@ -2260,6 +2366,22 @@
           <div class="cd-label">Calibrando GPS</div>
           <div class="cd-num" x-text="cyc.countdown"></div>
           <div class="cd-hint muted small">No te muevas hasta que arranque</div>
+        </div>
+
+        <!-- Overlay FIN DE RUTA: pantalla completa, botones gigantes legibles en marcha -->
+        <div class="end-overlay" x-show="cyc.endPrompt" x-cloak>
+          <div class="end-inner" x-show="cyc.endPrompt === 'main'">
+            <div class="end-q">¿Quieres guardar la ruta?</div>
+            <button class="end-btn end-save" @click="_endChoose('save')">GUARDAR</button>
+            <button class="end-btn end-discard" @click="_endChoose('askDiscard')">DESCARTAR</button>
+            <button class="end-cancel" @click="_endChoose('cancel')">Seguir rodando</button>
+          </div>
+          <div class="end-inner" x-show="cyc.endPrompt === 'confirmDiscard'" x-cloak>
+            <div class="end-q">¿Seguro que quieres descartar?</div>
+            <div class="end-sub">Se borrará el registro y no podrás recuperarlo.</div>
+            <button class="end-btn end-discard" @click="_endChoose('discard')">SÍ, DESCARTAR</button>
+            <button class="end-btn end-save" @click="_endChoose('back')">NO, VOLVER</button>
+          </div>
         </div>
 
         <!-- Banner reconstrucción de gap GPS (blackout iOS) -->
@@ -2475,114 +2597,110 @@
           <!-- Hay segmentos: panel funcional -->
           <div class="ghost-panel" x-show="cyc.segments && cyc.segments.length">
 
-            <!-- Fila 1: Selector + Map toggle -->
-            <div class="ghost-row1">
-              <div class="ghost-selector" :class="{ 'is-disabled': !ghostHasInside }">
-                <select x-model.number="cyc.selectedSegId"
-                        @change="loadSegmentGhostData(cyc.selectedSegId)"
-                        class="ghost-select"
-                        :disabled="!ghostHasInside">
-                  <option :value="null" x-show="!ghostHasInside">— no estás en ningún segmento —</option>
-                  <template x-for="opt in ghostSelectorOptions" :key="opt.id">
-                    <option :value="opt.id" x-text="opt.name"></option>
-                  </template>
-                </select>
-                <span class="ghost-selector-chev" aria-hidden="true">▾</span>
-                <span class="ghost-selector-badge" x-show="ghostHasInside" x-text="ghostInsideCount"></span>
-              </div>
-              <button type="button" class="ghost-map-toggle" :class="{ active: cyc.ghostMapVisible }"
-                      @click="toggleGhostMap()" aria-label="Mostrar/ocultar mapa">
-                🗺
+            <!-- ROW 1: Header — volver (izda) + selector de tramo táctil (dcha) -->
+            <div class="ghost-hdr">
+              <button type="button" class="ghost-back" @click="cyc.ridePane = 'control'" aria-label="volver">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 18l-6-6 6-6"/>
+                </svg>
               </button>
-            </div>
-
-            <!-- Mapa colapsable -->
-            <div class="ghost-map-wrap" x-show="cyc.ghostMapVisible" x-cloak>
-              <div id="ghostMap" class="ghost-map"></div>
-            </div>
-
-            <!-- Fila 2: Velocidad instantánea + media (GRANDES, legibles a 60cm) -->
-            <div class="ghost-speeds">
-              <div class="gs-cell gs-inst">
-                <div class="rs-lbl">VEL · km/h</div>
-                <div class="gs-val">
-                  <span class="gs-int" x-text="Math.floor(cyc.speed || 0)"></span><!--
-                  --><span class="gs-dec">.<span x-text="Math.floor(((cyc.speed || 0) * 10) % 10)"></span></span>
-                </div>
-              </div>
-              <div class="gs-cell gs-avg">
-                <div class="rs-lbl">MEDIA · km/h</div>
-                <div class="gs-val gs-val-sm" x-text="cyc.avgSpeed != null ? cyc.avgSpeed.toFixed(1) : '–'"></div>
-              </div>
-            </div>
-
-            <!-- Fila 3: Progreso del segmento (izda → dcha) + tiempo elapsed -->
-            <div class="ghost-row3" x-show="cyc.activeSeg">
-              <div class="ghost-progress">
-                <div class="ghost-progress-fill" :style="`width:${ghostProgressPct}%`"></div>
-              </div>
-              <div class="ghost-elapsed">
-                <span class="rs-lbl">EN SEG</span>
-                <strong x-text="cyc.ghostElapsedFmt || '0:00'"></strong>
-              </div>
-            </div>
-
-            <!-- Bloque destacado: SIGUIENTE FANTASMA POR DELANTE (lo más importante) -->
-            <div class="ghost-next" x-show="cyc.activeSeg && ghostNextAhead">
-              <div class="gn-arrow">▲</div>
-              <div class="gn-info">
-                <div class="rs-lbl">SIGUIENTE A PILLAR</div>
-                <div class="gn-name" x-text="ghostNextAhead?.label || '—'"></div>
-              </div>
-              <div class="gn-time">
-                +<span x-text="formatSec(Math.abs(ghostNextAhead?.deltaSec || 0))"></span>
-              </div>
-            </div>
-            <div class="ghost-next ghost-next-empty" x-show="cyc.activeSeg && !ghostNextAhead">
-              <div class="gn-arrow">🏆</div>
-              <div class="gn-info">
-                <div class="rs-lbl">VAS EN CABEZA</div>
-                <div class="gn-name" x-show="ghostNextBehind">
-                  Detrás: <span x-text="ghostNextBehind?.label"></span> a <span x-text="formatSec(Math.abs(ghostNextBehind?.deltaSec || 0))"></span>
+              <div class="ghost-seg-picker" :class="{ open: cyc.segPickerOpen }" @click.outside="cyc.segPickerOpen = false">
+                <button type="button" class="ghost-seg-current" :class="{ 'is-disabled': !ghostHasInside }"
+                        @click="ghostHasInside && (cyc.segPickerOpen = !cyc.segPickerOpen)">
+                  <span class="gsp-name" x-text="(ghostSelectorOptions.find(o => o.id === cyc.selectedSegId)?.name) || (ghostHasInside ? 'Elegir tramo' : 'Fuera de tramo')"></span>
+                  <span class="gsp-badge" x-show="ghostHasInside" x-text="ghostInsideCount"></span>
+                  <span class="gsp-chev" x-show="ghostHasInside" x-text="cyc.segPickerOpen ? '▴' : '▾'"></span>
+                </button>
+                <div class="ghost-seg-list" x-show="cyc.segPickerOpen" x-cloak>
+                  <template x-for="opt in ghostSelectorOptions" :key="opt.id">
+                    <button type="button" class="ghost-seg-opt" :class="{ sel: opt.id === cyc.selectedSegId }"
+                            @click="selectGhostSegment(opt.id); cyc.segPickerOpen = false"
+                            x-text="opt.name"></button>
+                  </template>
                 </div>
               </div>
             </div>
 
-            <!-- Pentagrama vertical: 5 carriles, tú en el medio (o arriba/abajo según rank) -->
-            <div class="ghost-staff" x-show="cyc.activeSeg">
-              <!-- Lines del pentagrama (5 verticales tenues) -->
-              <div class="gs-line" style="left:12%"></div>
-              <div class="gs-line" style="left:30%"></div>
-              <div class="gs-line" style="left:50%"></div>
-              <div class="gs-line" style="left:70%"></div>
-              <div class="gs-line" style="left:88%"></div>
+            <!-- ROW 2: barra de longitud del tramo (sin números), palpita a <30s de meta -->
+            <div class="ghost-len" x-show="cyc.activeSeg" :class="{ 'near-finish': ghostNearFinish }">
+              <div class="ghost-len-fill" :style="`width:${ghostProgressPct}%`"></div>
+            </div>
 
-              <!-- Linea horizontal que marca "yo" -->
-              <div class="gs-me-line" :style="`top:${ghostMyY}%`"></div>
+            <!-- ROW 3: 60% pentagrama / 40% datos -->
+            <div class="ghost-grid" x-show="cyc.activeSeg">
 
-              <!-- Mi punto (siempre carril central, posición vertical según rank) -->
-              <div class="gs-me" :style="`top:${ghostMyY}%; left:50%`">
-                <div class="gs-me-dot"></div>
-                <div class="gs-me-lbl">TÚ</div>
+              <!-- COL A (60%): pentagrama vertical, ventana ±3 min -->
+              <div class="ghost-staff">
+                <div class="gs-line" style="left:20%"></div>
+                <div class="gs-line" style="left:40%"></div>
+                <div class="gs-line" style="left:60%"></div>
+                <div class="gs-line" style="left:80%"></div>
+
+                <!-- Hay rivales fuera de ventana por delante -->
+                <div class="gs-overflow gs-of-top" x-show="ghostBeyondAhead > 0">
+                  <span class="gs-of-arrow">▲</span><span class="gs-of-n" x-text="'+' + ghostBeyondAhead"></span>
+                </div>
+
+                <!-- Línea horizontal que marca "yo" -->
+                <div class="gs-me-line" :style="`top:${ghostMyY}%`"></div>
+                <div class="gs-me" :style="`top:${ghostMyY}%; left:50%`">
+                  <div class="gs-me-dot"></div>
+                  <div class="gs-me-lbl">TÚ</div>
+                </div>
+
+                <!-- Rivales dentro de ±3 min -->
+                <template x-for="c in ghostCompetitorsVertical" :key="c.id">
+                  <div class="gs-rival" :class="'gs-' + c.dir" :style="`top:${c.y}%; left:${c.x}%`">
+                    <div class="gs-rival-dot"></div>
+                    <div class="gs-rival-lbl" x-text="(c.deltaSec >= 0 ? '+' : '−') + fmtGhostDelta(c.deltaSec)"></div>
+                  </div>
+                </template>
+
+                <!-- Hay rivales fuera de ventana por detrás -->
+                <div class="gs-overflow gs-of-bot" x-show="ghostBeyondBehind > 0">
+                  <span class="gs-of-n" x-text="'+' + ghostBeyondBehind"></span><span class="gs-of-arrow">▼</span>
+                </div>
+
+                <!-- Barra de posición sobreimpresa al pie (no resta altura): izda=detrás, centro=mi pos, dcha=delante -->
+                <div class="gs-posbar">
+                  <span class="gs-pb-side gs-pb-behind">
+                    <template x-if="ghostNextBehind">
+                      <span>−<span x-text="fmtGhostDelta(ghostNextBehind.deltaSec)"></span></span>
+                    </template>
+                  </span>
+                  <span class="gs-pb-rank">#<span x-text="ghostMyRank"></span></span>
+                  <span class="gs-pb-side gs-pb-ahead">
+                    <template x-if="ghostNextAhead">
+                      <span>+<span x-text="fmtGhostDelta(ghostNextAhead.deltaSec)"></span></span>
+                    </template>
+                  </span>
+                </div>
               </div>
 
-              <!-- Rivales -->
-              <template x-for="c in ghostCompetitorsVertical" :key="c.id">
-                <div class="gs-rival" :class="'gs-' + c.dir"
-                     :style="`top:${c.y}%; left:${c.x}%`">
-                  <div class="gs-rival-dot"></div>
-                  <div class="gs-rival-lbl">
-                    <strong x-text="c.label"></strong>
-                    <span x-text="(c.deltaSec >= 0 ? '+' : '−') + formatSec(Math.abs(c.deltaSec))"></span>
+              <!-- COL B (40%): datos en vivo, fuentes grandes -->
+              <div class="ghost-data">
+                <div class="gd-cell gd-speed">
+                  <div class="gd-lbl">VEL · km/h</div>
+                  <div class="gd-speed-val">
+                    <span class="gd-int" x-text="Math.floor(cyc.speed || 0)"></span><!--
+                    --><span class="gd-dec">.<span x-text="Math.floor(((cyc.speed || 0) * 10) % 10)"></span></span>
                   </div>
                 </div>
-              </template>
+                <div class="gd-cell">
+                  <div class="gd-lbl">MEDIA · km/h</div>
+                  <div class="gd-val" x-text="cyc.avgSpeed != null ? cyc.avgSpeed.toFixed(1) : '–'"></div>
+                </div>
+                <div class="gd-cell">
+                  <div class="gd-lbl">EN TRAMO</div>
+                  <div class="gd-val" x-text="cyc.ghostElapsedFmt || '0:00'"></div>
+                </div>
+                <div class="gd-cell">
+                  <div class="gd-lbl">DIST. TRAMO</div>
+                  <div class="gd-val" x-text="ghostDistInSegFmt"></div>
+                </div>
+              </div>
 
-              <!-- Etiqueta arriba/abajo -->
-              <div class="gs-axis-top muted small">↑ por delante</div>
-              <div class="gs-axis-bot muted small">por detrás ↓</div>
             </div>
-
           </div>
         </div>
 
@@ -2988,7 +3106,7 @@
               </label>
 
               <p class="muted small" style="margin-top:10px">
-                Todos los modelos pasan por OpenRouter. La API key se configura como secret del Worker.
+                Todos los modelos pasan por AIML API. La API key se configura como secret del Worker.
               </p>
               <button @click="saveProfile()">Guardar modelos</button>
             </div>
@@ -3041,12 +3159,18 @@
           </div>
 
           <!-- Acerca de / versión -->
-          <div class="settings-pane" x-show="settingsSection === 'about'">
+          <div class="settings-pane" x-show="settingsSection === 'about'"
+               x-init="$watch('settingsSection', (v) => { if (v === 'about') refreshServerVersion() }); refreshServerVersion()">
             <div class="card app-version-card">
-              <div class="muted small">Versión</div>
+              <div class="muted small">Versión instalada en este dispositivo</div>
               <div class="version-row">
                 <strong x-text="appVersion.version"></strong>
                 <span class="muted small" x-text="' · ' + new Date(appVersion.builtAt).toLocaleString('es-ES', {day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'})"></span>
+              </div>
+              <div class="muted small" style="margin-top:6px">
+                Última publicada: <strong x-text="serverVersion || '—'"></strong>
+                <span x-show="serverVersion && serverVersion === appVersion.version" style="color:var(--green)">· estás al día ✓</span>
+                <span x-show="serverVersion && serverVersion !== appVersion.version" style="color:var(--accent)">· hay actualización, recarga la app</span>
               </div>
             </div>
           </div>
@@ -3076,6 +3200,6 @@
     </nav>
   </main>
 
-  <script type="module" src="/js/app.js?v=119"></script>
+  <script type="module" src="/js/app.js?v=130"></script>
 </body>
 </html>

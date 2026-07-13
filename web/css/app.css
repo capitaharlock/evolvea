@@ -1,3 +1,7 @@
+/* Oculta elementos con x-cloak hasta que Alpine los procese (evita ver markup
+   sin inicializar, p.ej. varios paneles x-show a la vez si Alpine tarda). */
+[x-cloak] { display: none !important; }
+
 :root {
   --bg: #0b0d10;
   --card: #14181d;
@@ -2906,7 +2910,7 @@ textarea { min-height: 60px; resize: vertical; }
   letter-spacing: 0.5px;
 }
 .speedo .rs-lbl {
-  font-size: 12px; color: var(--muted);
+  font-size: 15px; color: var(--muted);
   text-transform: uppercase; letter-spacing: 2px;
   margin-bottom: 6px;
 }
@@ -3088,6 +3092,48 @@ textarea { min-height: 60px; resize: vertical; }
   z-index: 9999;
   text-align: center;
 }
+
+/* Overlay FIN DE RUTA — pantalla completa, botones gigantes y de alto contraste */
+.end-overlay {
+  position: fixed; inset: 0;
+  background: #000;
+  display: flex; align-items: center; justify-content: center;
+  z-index: 10000;
+  padding: 24px calc(20px + var(--safe-left, 0px)) calc(24px + var(--safe-bottom)) 20px;
+}
+.end-inner {
+  width: 100%; max-width: 520px;
+  display: flex; flex-direction: column; gap: 18px;
+}
+.end-q {
+  font-size: 34px; font-weight: 900; color: #fff;
+  text-align: center; line-height: 1.1; letter-spacing: -0.5px;
+  margin-bottom: 6px;
+}
+.end-sub {
+  font-size: 18px; color: #cfd6de; text-align: center;
+  margin-top: -8px; margin-bottom: 6px; line-height: 1.3;
+}
+.end-btn {
+  width: 100%;
+  min-height: 96px;
+  border-radius: 18px;
+  border: none;
+  font-size: 34px; font-weight: 900; letter-spacing: 0.5px;
+  color: #fff; cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.end-btn:active { transform: scale(0.98); }
+.end-save { background: #22c55e; color: #06210f; }
+.end-discard { background: #ef4444; }
+.end-cancel {
+  width: 100%;
+  background: transparent; border: 2px solid #3a434f;
+  color: #cfd6de; border-radius: 16px;
+  min-height: 64px; font-size: 20px; font-weight: 700;
+  cursor: pointer; margin-top: 4px;
+}
+.end-cancel:active { transform: scale(0.98); }
 .countdown-overlay .cd-label {
   font-size: 18px; color: var(--muted);
   letter-spacing: 2px; text-transform: uppercase;
@@ -3156,9 +3202,9 @@ textarea { min-height: 60px; resize: vertical; }
   display: flex; flex-direction: column; justify-content: center;
 }
 .avg-val {
-  font-size: 36px; font-weight: 800;
+  font-size: 46px; font-weight: 800;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -1px;
+  letter-spacing: -1.5px;
   line-height: 1;
   margin-top: 4px;
 }
@@ -3174,18 +3220,18 @@ textarea { min-height: 60px; resize: vertical; }
   text-align: center;
 }
 .rs-lbl {
-  font-size: 12px; color: var(--muted);
+  font-size: 14px; color: var(--muted);
   text-transform: uppercase; letter-spacing: 1.2px;
-  font-weight: 600;
+  font-weight: 700;
 }
 .rs-val {
-  font-size: 36px; font-weight: 800;
+  font-size: 46px; font-weight: 800;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -1px;
+  letter-spacing: -1.5px;
   margin-top: 4px;
   line-height: 1;
 }
-.rs-unit { font-size: 12px; color: var(--muted); margin-left: 2px; font-weight: 500; }
+.rs-unit { font-size: 17px; color: var(--muted); margin-left: 3px; font-weight: 600; }
 
 /* Botón TERMINAR sticky abajo, encima de tabs nav */
 .ride-end-btn {
@@ -3196,8 +3242,9 @@ textarea { min-height: 60px; resize: vertical; }
   background: rgba(255,94,94,0.95);
   color: #fff;
   border: 1px solid rgba(255,94,94,0.5);
-  font-weight: 700; font-size: 16px;
+  font-weight: 800; font-size: 21px;
   letter-spacing: 0.5px;
+  min-height: 64px;
   box-shadow: 0 4px 20px -6px rgba(255,94,94,0.4);
   z-index: 50;
 }
@@ -3219,9 +3266,10 @@ textarea { min-height: 60px; resize: vertical; }
   display: inline-flex; align-items: baseline; gap: 6px;
   font-weight: 700;
 }
-.hr-card-mini .hr-card-icon { color: #ff5e5e; }
-.hr-card-mini .hr-card-num { font-size: 22px; }
-.hr-card-mini .hr-card-unit { color: var(--muted); font-size: 12px; font-weight: 500; }
+.hr-card-mini .hr-card-icon { color: #ff5e5e; font-size: 30px; }
+.hr-card-mini .hr-card-num { font-size: 42px; }
+.hr-card-mini .hr-card-unit { color: var(--muted); font-size: 15px; font-weight: 600; }
+.hr-zone-head .muted.small { font-size: 15px; font-weight: 600; }
 
 /* Acciones PAUSAR + TERMINAR: sticky pegados al borde inferior, mismo tamaño y formato */
 .ride-actions {
@@ -3231,12 +3279,12 @@ textarea { min-height: 60px; resize: vertical; }
   margin-top: 14px; z-index: 50;
 }
 .ride-actions > button {
-  padding: 18px 18px;
+  padding: 20px 18px;
   border-radius: 14px;
-  font-weight: 700; font-size: 16px; letter-spacing: 0.4px;
+  font-weight: 800; font-size: 22px; letter-spacing: 0.4px;
   border-width: 1px; border-style: solid;
   text-align: center;
-  min-height: 56px;
+  min-height: 68px;
   transition: transform 0.12s ease;
 }
 .ride-actions > button:active { transform: scale(0.98); }
@@ -3263,11 +3311,11 @@ textarea { min-height: 60px; resize: vertical; }
 .ghost-banner.gh-ahead { background: linear-gradient(135deg, rgba(34,197,94,0.20), rgba(110,168,255,0.10)); border-color: rgba(34,197,94,0.5); }
 .ghost-banner.gh-behind { background: linear-gradient(135deg, rgba(255,94,94,0.20), rgba(255,180,80,0.10)); border-color: rgba(255,94,94,0.5); }
 .ghost-banner .gh-row { display: flex; align-items: center; gap: 10px; }
-.ghost-banner .gh-flag { font-size: 18px; }
-.ghost-banner .gh-name { font-weight: 700; font-size: 15px; flex: 1; }
-.ghost-banner .gh-time { font-size: 22px; font-weight: 800; }
-.ghost-banner .gh-pr { color: var(--muted); font-size: 12px; }
-.ghost-banner .gh-delta { margin-left: auto; font-weight: 700; font-size: 16px; }
+.ghost-banner .gh-flag { font-size: 24px; }
+.ghost-banner .gh-name { font-weight: 800; font-size: 20px; flex: 1; }
+.ghost-banner .gh-time { font-size: 32px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ghost-banner .gh-pr { color: var(--muted); font-size: 15px; }
+.ghost-banner .gh-delta { margin-left: auto; font-weight: 800; font-size: 26px; font-variant-numeric: tabular-nums; }
 .ghost-banner.gh-ahead .gh-delta { color: #22c55e; }
 .ghost-banner.gh-behind .gh-delta { color: #ff5e5e; }
 
@@ -3562,6 +3610,199 @@ textarea { min-height: 60px; resize: vertical; }
 .gs-axis-top { top: 6px; }
 .gs-axis-bot { bottom: 6px; }
 
+/* ============================================================
+   GHOST PANE — rediseño v120 (legible en marcha, fuentes XL)
+   ROW1 header · ROW2 barra de tramo · ROW3 60/40 staff + datos
+   ============================================================ */
+.ghost-panel { gap: 10px; }
+
+/* ROW 1 — Header: volver (izda) + selector de tramo táctil (dcha) */
+.ghost-hdr { display: flex; gap: 10px; align-items: stretch; }
+.ghost-back {
+  flex: 0 0 56px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--card, #1a1f26);
+  border: 1px solid var(--border, #2a313b);
+  border-radius: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.ghost-back svg { width: 28px; height: 28px; }
+.ghost-back:active { background: rgba(255,255,255,0.06); }
+
+.ghost-seg-picker { position: relative; flex: 1; min-width: 0; }
+.ghost-seg-current {
+  width: 100%;
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 14px;
+  min-height: 56px;
+  background: var(--card, #1a1f26);
+  border: 1px solid var(--border, #2a313b);
+  border-radius: 12px;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.ghost-seg-current.is-disabled { opacity: 0.55; cursor: default; }
+.ghost-seg-picker.open .ghost-seg-current {
+  border-color: var(--accent, #ff6b35);
+  border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+}
+.gsp-name {
+  flex: 1; min-width: 0;
+  font-size: 22px; font-weight: 800; letter-spacing: -0.3px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.gsp-badge {
+  flex: 0 0 auto;
+  min-width: 26px; height: 26px; padding: 0 7px;
+  background: #000; color: var(--accent, #ff6b35);
+  border: 1.5px solid var(--accent, #ff6b35); border-radius: 13px;
+  font-size: 14px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.gsp-chev { flex: 0 0 auto; color: var(--muted); font-size: 18px; }
+
+/* Lista desplegable: botones grandes "touch" con la fuente del valor de velocidad */
+.ghost-seg-list {
+  position: absolute; left: 0; right: 0; top: 100%;
+  z-index: 30;
+  background: var(--card, #1a1f26);
+  border: 1px solid var(--accent, #ff6b35);
+  border-top: none;
+  border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 16px 32px rgba(0,0,0,0.5);
+}
+.ghost-seg-opt {
+  display: block; width: 100%;
+  padding: 16px 16px;
+  min-height: 60px;
+  background: transparent; border: none;
+  border-top: 1px solid var(--border, #2a313b);
+  color: var(--text);
+  font-size: 22px; font-weight: 800; letter-spacing: -0.3px;
+  text-align: left; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ghost-seg-opt:first-child { border-top: none; }
+.ghost-seg-opt:active { background: rgba(255,107,53,0.12); }
+.ghost-seg-opt.sel { color: var(--accent, #ff6b35); }
+
+/* ROW 2 — Barra de longitud del tramo (0 → meta), sin números */
+.ghost-len {
+  height: 14px; border-radius: 7px;
+  background: rgba(255,255,255,0.07);
+  overflow: hidden;
+}
+.ghost-len-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #6ea8ff 0%, #22c55e 100%);
+  transition: width 0.4s ease;
+}
+.ghost-len.near-finish {
+  animation: ghost-len-pulse 0.6s ease-in-out infinite;
+}
+.ghost-len.near-finish .ghost-len-fill {
+  background: linear-gradient(90deg, #facc15 0%, #ff6b35 100%);
+}
+@keyframes ghost-len-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255,107,53,0.0); }
+  50%      { box-shadow: 0 0 0 4px rgba(255,107,53,0.45); }
+}
+
+/* ROW 3 — Grid 60% staff / 40% datos */
+.ghost-grid {
+  flex: 1; min-height: 0;
+  display: grid;
+  grid-template-columns: 60% 40%;
+  gap: 10px;
+}
+.ghost-grid .ghost-staff {
+  min-height: 340px; height: 100%;
+}
+
+/* Overflow del pentagrama: rivales fuera de la ventana de ±3 min */
+.gs-overflow {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  z-index: 4;
+  display: flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 8px;
+  background: rgba(0,0,0,0.55);
+  font-variant-numeric: tabular-nums;
+}
+.gs-of-top { top: 6px; color: #facc15; }
+.gs-of-bot { bottom: 52px; color: #22c55e; }
+.gs-of-arrow { font-size: 14px; }
+.gs-of-n { font-size: 17px; font-weight: 800; }
+
+/* Barra de posición al pie del staff: SOBREIMPRESA (absolute) → no resta altura */
+.gs-posbar {
+  position: absolute;
+  left: 8px; right: 8px; bottom: 8px;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.gs-pb-side {
+  font-size: 19px; font-weight: 800;
+  text-shadow: 0 1px 4px rgba(0,0,0,0.85), 0 0 2px rgba(0,0,0,0.9);
+}
+.gs-pb-behind { text-align: left; color: #22c55e; }   /* el de detrás (llegará después) */
+.gs-pb-ahead  { text-align: right; color: #facc15; }   /* el de delante (llega antes) */
+.gs-pb-rank {
+  text-align: center;
+  font-size: 30px; font-weight: 900; letter-spacing: -1px;
+  color: #fff;
+  text-shadow: 0 1px 6px rgba(0,0,0,0.9), 0 0 3px rgba(0,0,0,0.95);
+  padding: 0 8px;
+}
+
+/* Etiqueta de rival: solo el delta, grande y legible */
+.gs-rival-lbl {
+  margin-top: 5px;
+  font-size: 16px; font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.3px;
+}
+.gs-ahead .gs-rival-lbl { color: #facc15; }
+.gs-behind .gs-rival-lbl { color: #22c55e; }
+.gs-rival-dot { width: 14px; height: 14px; }
+.gs-me-dot { width: 20px; height: 20px; }
+.gs-me-lbl { font-size: 13px; }
+
+/* COL B — datos en vivo, fuentes XL para leer en marcha */
+.ghost-data { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gd-cell {
+  background: var(--card, #1a1f26);
+  border: 1px solid var(--border, #2a313b);
+  border-radius: 12px;
+  padding: 8px 12px;
+}
+.gd-lbl {
+  font-size: 11px; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 1.2px;
+  font-weight: 700;
+}
+.gd-val {
+  font-size: 30px; font-weight: 800;
+  font-variant-numeric: tabular-nums; letter-spacing: -1px;
+  line-height: 1.05; margin-top: 1px;
+}
+.gd-speed { padding-bottom: 10px; }
+.gd-speed-val {
+  display: inline-flex; align-items: baseline;
+  font-weight: 800; font-variant-numeric: tabular-nums;
+  letter-spacing: -2px; line-height: 1; margin-top: 2px;
+  color: #fff;
+}
+.gd-int { font-size: 52px; }
+.gd-dec { font-size: 26px; color: var(--muted); font-weight: 700; letter-spacing: -1px; }
+.gd-pos-val { color: var(--accent, #ff6b35); }
+
 /* Tab blink: icono ghost del tab parpadea cuando estamos dentro de un segmento */
 .ride-tabs button.tab-blink .ride-tab-icon {
   animation: tab-blink 0.7s ease-in-out infinite alternate;
@@ -3639,6 +3880,79 @@ textarea { min-height: 60px; resize: vertical; }
 .sp-time { font-weight: 800; font-variant-numeric: tabular-nums; }
 .sp-speed { color: var(--text); font-weight: 600; }
 .history-row { display: flex; align-items: center; gap: 10px; padding: 12px 14px; margin-bottom: 6px; }
+
+/* ============================================
+   MENÚ BICI — Rutas + Segmentos en dos columnas
+   ============================================ */
+.cyc-cols { display: grid; grid-template-columns: 1fr; gap: 10px 20px; margin-top: 6px; }
+@media (min-width: 720px) { .cyc-cols { grid-template-columns: 1fr 1fr; } }
+.cyc-col { min-width: 0; }
+.cyc-col-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cyc-col-head h3 { margin: 12px 0 8px; }
+.cyc-col-head .link-btn { font-size: 13px; font-weight: 700; }
+.link-btn.accent { color: var(--accent); }
+
+/* Fila-tarjeta de segmento en el menú: título + valores grandes, clicable */
+.seg-card {
+  display: block; width: 100%; text-align: left;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 14px; padding: 12px 14px; margin-bottom: 8px;
+  cursor: pointer; transition: border-color 0.15s ease, transform 0.1s ease;
+}
+.seg-card:active { transform: scale(0.99); }
+.seg-card:hover { border-color: #39424e; }
+.seg-card-title {
+  font-weight: 800; font-size: 17px; letter-spacing: -0.2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  margin-bottom: 8px;
+}
+.seg-card-vals { display: flex; gap: 18px; flex-wrap: wrap; }
+.scv { display: flex; align-items: baseline; gap: 4px; }
+.scv-num { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -1px; color: var(--text); }
+.scv-u { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 700; }
+
+/* ============================================
+   FICHA DE SEGMENTO (detalle)
+   ============================================ */
+.seg-hero {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 12px;
+}
+@media (min-width: 720px) { .seg-hero { grid-template-columns: repeat(4, 1fr); } }
+.seg-hero-cell { text-align: center; padding: 8px 4px; }
+.shc-num { font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -1.5px; line-height: 1; }
+.shc-num.accent { color: var(--accent); }
+.shc-lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; font-weight: 700; margin-top: 4px; }
+
+.seg-detail-map-card { padding: 0; overflow: hidden; }
+.seg-detail-map { width: 100%; height: 300px; }
+.seg-detail-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 4px; }
+.seg-detail-actions .secondary { width: 100%; }
+
+.seg-detail-cols { display: grid; grid-template-columns: 1fr; gap: 8px 20px; }
+@media (min-width: 720px) { .seg-detail-cols { grid-template-columns: 1fr 1fr; align-items: start; } }
+.seg-detail-col h3 { margin: 14px 0 8px; }
+
+.seg-best-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.seg-best-list li {
+  display: grid; grid-template-columns: 28px auto 1fr; align-items: center; gap: 10px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+}
+.seg-best-list li.gold { border-color: rgba(250,204,21,0.55); background: linear-gradient(135deg, rgba(250,204,21,0.12), transparent); }
+.sb-rank { font-weight: 900; font-size: 18px; color: var(--muted); text-align: center; }
+.seg-best-list li.gold .sb-rank { color: #facc15; }
+.sb-time { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.5px; }
+.sb-meta { line-height: 1.3; }
+
+.seg-attempt-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.seg-attempt-list li {
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+}
+.seg-attempt-list li.pr { border-color: rgba(250,204,21,0.45); }
+.sa-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.sa-time { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.sa-date { margin-left: auto; }
+.sa-stats { margin-top: 4px; }
+.pr-badge { color: #facc15; font-weight: 700; font-size: 12px; }
 
 /* ============================================
    EDITOR DE SEGMENTOS V2 (mapa grande + columna)
@@ -3930,9 +4244,9 @@ textarea { min-height: 60px; resize: vertical; }
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 2px;
   min-height: 0;
-  font-size: 9px; font-weight: 700; letter-spacing: 0.5px;
+  font-size: 12px; font-weight: 800; letter-spacing: 0.5px;
 }
-.map-zoom-controls button svg { width: 22px; height: 22px; }
+.map-zoom-controls button svg { width: 24px; height: 24px; }
 .map-zoom-controls button.active {
   background: var(--accent);
   color: #fff;
@@ -3943,20 +4257,21 @@ textarea { min-height: 60px; resize: vertical; }
   position: absolute;
   bottom: 8px; left: 8px; right: 8px;
   display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
-  background: rgba(11,13,16,0.85);
+  background: rgba(11,13,16,0.88);
   backdrop-filter: blur(10px);
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 10px;
+  padding: 12px 10px;
 }
 .overlay-cell { text-align: center; }
+.overlay-cell .rs-lbl { font-size: 13px; }
 .overlay-cell.heart .rs-val-big { color: var(--error); }
 .rs-val-big {
-  font-size: 22px; font-weight: 800;
+  font-size: 34px; font-weight: 800;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.5px;
+  letter-spacing: -1px;
   line-height: 1;
-  margin-top: 2px;
+  margin-top: 3px;
 }
 
 /* PANEL GHOST */

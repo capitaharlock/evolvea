@@ -157,6 +157,7 @@ function logicalDayStartISO() {
 function appComponent() {
   return {
     appVersion: (typeof window !== 'undefined' && window.APP_VERSION) || { version: 'dev', builtAt: new Date().toISOString() },
+    serverVersion: null, // última versión publicada (para "Acerca de"); se rellena al iniciar
     view: 'home',
     loaded: false,
     // Auth multiusuario. Nadie está obligado a registrarse: sin token se crea un
@@ -189,15 +190,15 @@ function appComponent() {
         { id: 'anthropic/claude-opus-4-7',       label: 'Claude Opus 4.7',    tag: 'premium (caro)' },
         { id: 'anthropic/claude-haiku-4.5',      label: 'Claude Haiku 4.5',   tag: 'rápido + barato' },
         { id: 'deepseek/deepseek-chat',          label: 'DeepSeek Chat',      tag: 'económico' },
-        { id: 'deepseek/deepseek-v3.2-exp',      label: 'DeepSeek V3.2 (exp)',tag: 'económico' },
+        { id: 'deepseek/deepseek-chat-v3.1',     label: 'DeepSeek V3.1',      tag: 'económico' },
         { id: 'openai/gpt-5.4-mini',             label: 'GPT-5.4 mini',       tag: 'económico' },
-        { id: 'openai/gpt-5.4',                  label: 'GPT-5.4',            tag: 'estándar' },
-        { id: 'openai/gpt-5.5',                  label: 'GPT-5.5',            tag: 'premium (caro)' },
+        { id: 'openai/gpt-5.4-2026-03-05',       label: 'GPT-5.4',            tag: 'estándar' },
+        { id: 'openai/gpt-5.5-2026-04-23',       label: 'GPT-5.5',            tag: 'premium (caro)' },
       ],
       vision: [
         { id: 'openai/gpt-5.4-mini',             label: 'GPT-5.4 mini',       tag: 'económico (default)' },
-        { id: 'openai/gpt-5.4',                  label: 'GPT-5.4',            tag: 'estándar' },
-        { id: 'openai/gpt-5.5',                  label: 'GPT-5.5',            tag: 'premium (caro)' },
+        { id: 'openai/gpt-4o-mini',              label: 'GPT-4o mini',        tag: 'visión probada' },
+        { id: 'openai/gpt-5.4-2026-03-05',       label: 'GPT-5.4',            tag: 'estándar' },
         { id: 'anthropic/claude-sonnet-4.6',     label: 'Claude Sonnet 4.6',  tag: 'estándar · soporta visión' },
         { id: 'anthropic/claude-opus-4-7',       label: 'Claude Opus 4.7',    tag: 'premium (caro)' },
       ],
@@ -392,6 +393,8 @@ function appComponent() {
       segEdit: {
         name: '', start: null, end: null,
         distance_m: null, ele_gain_m: null,
+        pathPts: null,      // trazado real (tramo de la ruta) [[lat,lng],...] → se guarda como polyline
+        editSegId: null,    // si != null, estamos rehaciendo el trazado de un segmento existente
         ride: null, saving: false,
         markingMode: null,  // 'start' | 'end' | null
         _map: null, _markerStart: null, _markerEnd: null, _ro: null,
@@ -417,6 +420,11 @@ function appComponent() {
       ghostDistInSeg: 0,
       ghostBlinkOn: false,
       ghostMapVisible: false, // mapa oculto por defecto, se muestra con botón
+      segPickerOpen: false,   // selector de tramo táctil desplegado (ROW 1 del pane ghost)
+      endPrompt: null,        // overlay fin de ruta: null | 'main' | 'confirmDiscard'
+      _abandonedSegIds: [],   // tramos anulados por desvío en la ruta actual
+      segDetail: null,        // ficha de segmento abierta (objeto segmento)
+      segAttempts: [],        // intentos del segmento abierto (cronológico)
     },
     camTab: 'capture', // 'capture' | 'coach' | 'evaluation'
     nutDetailsOpen: false, // abre la lista de comidas a pantalla completa (overlay)
@@ -474,6 +482,8 @@ function appComponent() {
         this.loaded = true;
         // Chequeo de versión (1/día) + recordatorio de registro a invitados.
         this.checkVersion().catch(() => {});
+        // Versión publicada para mostrarla en Ajustes → Acerca de (sin throttle).
+        api.version().then(({ version }) => { if (version) this.serverVersion = version; }).catch(() => {});
         // Tick global cada segundo. Lo usan los getters reactivos de tiempo
         // transcurrido (banner de actividad activa en Home, etc.). Coste irrisorio.
         this.nowMs = Date.now();
@@ -3411,6 +3421,31 @@ function appComponent() {
       const m = Math.floor(s / 60); const r = s % 60;
       return `${m}:${String(r).padStart(2,'0')}`;
     },
+    // Parsea un timestamp a Date de forma robusta:
+    // - ISO con zona ('…Z' o '+hh:mm') → tal cual (p.ej. ts de trackpoint).
+    // - SQLite 'YYYY-MM-DD HH:MM:SS' (sin zona) → se interpreta como UTC.
+    // Evita el bug de concatenar 'Z' a algo que ya la tiene (→ Invalid Date).
+    tsDate(t) {
+      if (!t) return new Date(NaN);
+      const s = String(t);
+      if (/[Zz]$|[+-]\d\d:?\d\d$/.test(s)) return new Date(s);
+      return new Date(s.replace(' ', 'T') + 'Z');
+    },
+    // Media (km/h) de un intento sobre la distancia CANÓNICA del tramo, para que
+    // mejor tiempo ⇒ mejor media (evita el ranking incoherente por distancias medidas).
+    avgKmh(distM, timeSec) {
+      if (!distM || !timeSec) return '–';
+      return ((distM / 1000) / (timeSec / 3600)).toFixed(1);
+    },
+    // Refresca la versión publicada (para Ajustes → Acerca de), sin throttle.
+    refreshServerVersion() {
+      api.version().then(({ version }) => {
+        if (version) {
+          this.serverVersion = version;
+          if (version !== this.appVersion.version) { this.update.available = true; this.update.latest = version; }
+        }
+      }).catch(() => {});
+    },
 
     _startElapsed() {
       this._stopElapsed();
@@ -3530,6 +3565,88 @@ function appComponent() {
       this.cyc.sub = 'menu';
       // Carga readiness para el panel de arranque (3 semáforos), respetando caché 30 min
       this.loadCyclingReadiness().catch(() => {});
+      // El menú muestra rutas y segmentos en dos columnas: cárgalos aquí.
+      this.loadCyclingHistory().catch(() => {});
+      this.loadSegments().catch(() => {});
+    },
+
+    // "+ Crear segmento" desde el menú → vista de selección de ruta (solo crear).
+    openSegmentCreate() {
+      this.cyc.segEdit.editSegId = null;
+      this.cyc.segEdit.name = '';
+      this.cyc.segEdit.pathPts = null;
+      this.cyc.sub = 'segments';
+      this.loadCyclingHistory().catch(() => {});
+    },
+    // "Rehacer trazado" desde la ficha: reabre el flujo de selección de ruta en modo
+    // edición (mantiene el id y el nombre; al guardar actualiza geometría + recalcula).
+    startSegmentGeometryEdit(seg) {
+      this.cyc.segEdit.editSegId = seg.id;
+      this.cyc.segEdit.name = seg.name || 'Segmento';
+      this.cyc.segEdit.pathPts = null;
+      this.cyc.sub = 'segments';
+      this.loadCyclingHistory().catch(() => {});
+    },
+
+    // Recalcula las pasadas del segmento (backfill) sin cambiar su geometría.
+    // Útil tras mejorar la tolerancia del matcher para re-detectar pasadas perdidas.
+    async recalcSegment(seg) {
+      try {
+        const r = await cyclingApi.backfillSegment(seg.id);
+        this.toast(`Recalculado · ${r.ranking?.length || 0} pasada(s)`);
+        await this.loadSegments();
+        const updated = (this.cyc.segments || []).find((s) => s.id === seg.id);
+        if (updated) this.cyc.segDetail = { ...updated };
+        const at = await cyclingApi.segmentAttempts(seg.id);
+        this.cyc.segAttempts = at.attempts || [];
+      } catch (e) { alert('No se pudo recalcular: ' + e.message); }
+    },
+
+    // Ficha de segmento: datos + mapa + intentos (cronológico) + top-3 aislado.
+    async openSegmentDetail(id) {
+      const seg = (this.cyc.segments || []).find((s) => s.id === id);
+      if (!seg) return;
+      this.cyc.segDetail = { ...seg };
+      this.cyc.segAttempts = [];
+      this.cyc.sub = 'segment-detail';
+      this.$nextTick(() => this._initSegDetailMap());
+      try {
+        const r = await cyclingApi.segmentAttempts(id);
+        this.cyc.segAttempts = r.attempts || [];
+      } catch (e) { console.warn('segment attempts', e); }
+    },
+    // Los 3 mejores tiempos (aislados, sin tener que buscar en la lista cronológica).
+    get segTop3() {
+      return [...(this.cyc.segAttempts || [])]
+        .filter((a) => a.time_sec != null)
+        .sort((a, b) => a.time_sec - b.time_sec)
+        .slice(0, 3);
+    },
+    // Velocidad media del PR (km/h) a partir de distancia y pr_time_sec.
+    get segPrSpeed() {
+      const s = this.cyc.segDetail;
+      if (!s?.pr_time_sec || !s?.distance_m) return '–';
+      return ((s.distance_m / 1000) / (s.pr_time_sec / 3600)).toFixed(1);
+    },
+    _initSegDetailMap() {
+      if (!window.L) { this._initCyclingMap(); setTimeout(() => this._initSegDetailMap(), 500); return; }
+      const el = document.getElementById('seg-detail-map');
+      if (!el) return;
+      const seg = this.cyc.segDetail;
+      const pts = this._polylineFor(seg);
+      // (Re)crea el mapa cada vez que se abre una ficha para evitar estado colgado.
+      try { this.cyc._segDetailMap?.remove(); } catch {}
+      const center = (pts && pts[0]) ? pts[0] : [seg?.start_lat || 40.4168, seg?.start_lng || -3.7038];
+      const m = window.L.map(el, { zoomControl: false, attributionControl: false }).setView(center, 14);
+      this.cyc._segDetailMap = m;
+      window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(m);
+      if (pts && pts.length >= 2) {
+        const line = window.L.polyline(pts, { color: '#ff6b35', weight: 5, opacity: 0.9 }).addTo(m);
+        try { m.fitBounds(line.getBounds(), { padding: [24, 24] }); } catch {}
+      }
+      if (seg?.start_lat != null) window.L.circleMarker([seg.start_lat, seg.start_lng], { radius: 7, color: '#fff', fillColor: '#22c55e', fillOpacity: 1, weight: 2 }).addTo(m);
+      if (seg?.end_lat != null) window.L.circleMarker([seg.end_lat, seg.end_lng], { radius: 7, color: '#fff', fillColor: '#ef4444', fillOpacity: 1, weight: 2 }).addTo(m);
+      setTimeout(() => { try { m.invalidateSize(); } catch {} }, 120);
     },
 
     // ── Panel de permisos en Ajustes ──
@@ -3727,6 +3844,7 @@ function appComponent() {
         this.cyc.approachDistM = null;
         this.cyc.nearbySegments = [];
         this.cyc.insideSegments = [];
+        this.cyc._abandonedSegIds = []; // tramos anulados por desvío: no se re-arman en esta ruta
         this.cyc.selectedSegId = null;
         this.cyc.segGhost = null;
         this.cyc.ghostElapsedFmt = '';
@@ -3832,9 +3950,9 @@ function appComponent() {
     // - Cancelar: vuelve a la sesión activa
     async cyclingStop() {
       const choice = await this._endRoutePrompt();
-      if (choice === 'cancel') return;
+      if (choice === 'cancel' || !choice) return;
       if (choice === 'discard') {
-        if (!confirm('¿SEGURO que quieres descartar esta ruta? Se borrará el registro y no podrás recuperarlo.')) return;
+        // La doble confirmación ya se hizo en el overlay (paso 'confirmDiscard').
         await this._cyclingDiscardAndExit();
         return;
       }
@@ -3878,17 +3996,22 @@ function appComponent() {
       await this.loadCyclingHistory();
     },
 
-    // Prompt nativo de 3 opciones — usa un confirm encadenado para mantenerlo
-    // simple/cross-browser. El primer confirm decide guardar; cancel ofrece descartar.
+    // Overlay a pantalla completa con botones gigantes (legible desde la bici).
+    // Devuelve una promesa que resuelve 'save' | 'discard' | 'cancel' según el botón.
+    // El 'discard' solo se resuelve tras la doble confirmación del paso 'confirmDiscard'.
     _endRoutePrompt() {
-      // Si confirm() devuelve true → guardar, false → preguntar si descartar
-      if (confirm('¿Terminar ruta y guardar?\n\nOK = Guardar  ·  Cancelar = más opciones')) {
-        return Promise.resolve('save');
-      }
-      if (confirm('¿Quieres DESCARTAR esta ruta?\n\nOK = Descartar (se borrará)  ·  Cancelar = seguir rodando')) {
-        return Promise.resolve('discard');
-      }
-      return Promise.resolve('cancel');
+      return new Promise((resolve) => {
+        this.cyc._endResolve = resolve;
+        this.cyc.endPrompt = 'main';
+      });
+    },
+    _endChoose(choice) {
+      if (choice === 'askDiscard') { this.cyc.endPrompt = 'confirmDiscard'; return; }
+      if (choice === 'back') { this.cyc.endPrompt = 'main'; return; }
+      const resolve = this.cyc._endResolve;
+      this.cyc.endPrompt = null;
+      this.cyc._endResolve = null;
+      if (resolve) resolve(choice);
     },
 
     async _cyclingDiscardAndExit() {
@@ -4344,6 +4467,35 @@ function appComponent() {
       return null;
     },
 
+    // Distancia mínima (m) de un punto al trazado (polyline). Proyección
+    // equirectangular local centrada en el punto: exacta a escala de decenas de metros.
+    _distToPolylineM(lat, lng, pts) {
+      if (!pts || pts.length < 2) return null;
+      const R = 6371000, rad = Math.PI / 180;
+      const cosLat = Math.cos(lat * rad);
+      const toXY = (la, ln) => [(ln - lng) * rad * R * cosLat, (la - lat) * rad * R];
+      const P = [0, 0]; // el punto de consulta es el origen
+      let best = Infinity;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        if (a[0] == null || b[0] == null) continue;
+        const d = this._pointSegDist(P, toXY(a[0], a[1]), toXY(b[0], b[1]));
+        if (d < best) best = d;
+      }
+      return best === Infinity ? null : best;
+    },
+    // Distancia de un punto p al segmento a–b (todo en metros locales XY).
+    _pointSegDist(p, a, b) {
+      const vx = b[0] - a[0], vy = b[1] - a[1];
+      const wx = p[0] - a[0], wy = p[1] - a[1];
+      const len2 = vx * vx + vy * vy;
+      let t = len2 ? (wx * vx + wy * vy) / len2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const cx = a[0] + t * vx, cy = a[1] + t * vy;
+      const dx = p[0] - cx, dy = p[1] - cy;
+      return Math.sqrt(dx * dx + dy * dy);
+    },
+
     // Interpola un punto a lo largo de una polyline en fracción 0..1 del recorrido total.
     _interpolateOnPolyline(pts, frac) {
       if (!pts || pts.length < 2) return null;
@@ -4591,6 +4743,12 @@ function appComponent() {
       const EXIT_M = 35;        // sales del segmento (cerca de su end)
       const APPROACH_M = 150;   // alerta "te aproximas"
       const NEARBY_M = 1000;    // radio para mostrar en mapa
+      // Off-route estilo Strava: desviación lateral del trazado del tramo.
+      // Solo se aplica si el tramo tiene trazado REAL (>2 puntos); con el fallback
+      // recto start→end no se detecta (una curva daría falsos positivos).
+      // Requiere varias lecturas SEGUIDAS (no una sola mala) antes de anular el tramo.
+      const OFF_ROUTE_M = 50;       // metros perpendiculares al trazado
+      const OFF_ROUTE_CONFIRM = 4;  // lecturas consecutivas fuera para confirmar
 
       // 1) Distancias a start/end de cada segmento
       const withDist = segs.map((s) => ({
@@ -4610,21 +4768,43 @@ function appComponent() {
       const stillInside = [];
       const newlyEntered = [];
       const exited = [];
+      const abandoned = [];   // tramos anulados por desviación lateral (no cuenta como intento)
 
-      // Mantener los que ya están dentro a menos que hayan llegado al fin
+      // Mantener los que ya están dentro a menos que: (a) lleguen al fin, o
+      // (b) se desvíen lateralmente del trazado de forma SOSTENIDA (off-route).
       for (const ins of this.cyc.insideSegments) {
         const d = withDist.find((x) => x.seg.id === ins.id);
         if (!d) continue;
         if (d.dEnd <= EXIT_M) {
           exited.push({ ...ins, _elapsed: Math.round((Date.now() - ins._enteredMs) / 1000) });
-        } else {
-          stillInside.push(ins);
+          continue;
         }
+        // Off-route: distancia perpendicular al trazado REAL del tramo.
+        const pathPts = this._polylineFor(d.seg);
+        const hasRealPath = pathPts && pathPts.length > 2; // >2 ⇒ no es el fallback recto
+        if (hasRealPath) {
+          const dPath = this._distToPolylineM(lat, lng, pathPts);
+          if (dPath != null && dPath > OFF_ROUTE_M) {
+            ins._offRouteCount = (ins._offRouteCount || 0) + 1;
+          } else {
+            ins._offRouteCount = 0; // de vuelta al trazado: una lectura aislada no acumula
+          }
+          if (ins._offRouteCount >= OFF_ROUTE_CONFIRM) {
+            abandoned.push(ins);
+            // No volver a re-armar este tramo durante la ruta (evita flip-flop de avisos)
+            if (!this.cyc._abandonedSegIds) this.cyc._abandonedSegIds = [];
+            if (!this.cyc._abandonedSegIds.includes(ins.id)) this.cyc._abandonedSegIds.push(ins.id);
+            continue;
+          }
+        }
+        stillInside.push(ins);
       }
 
       // Detectar nuevas entradas
+      const abandonedIds = this.cyc._abandonedSegIds || [];
       for (const x of withDist) {
         if (prevInsideIds.has(x.seg.id)) continue;
+        if (abandonedIds.includes(x.seg.id)) continue; // ya anulado en esta ruta: no re-armar
         if (x.dStart <= ENTER_M) {
           const entry = {
             id: x.seg.id, name: x.seg.name,
@@ -4633,6 +4813,8 @@ function appComponent() {
             distance_m: x.seg.distance_m || null,
             pr_time_sec: x.seg.pr_time_sec || null,
             _enteredMs: Date.now(),
+            _distAccum: 0,          // distancia recorrida por el camino desde la entrada
+            _lastLat: null, _lastLng: null,
           };
           newlyEntered.push(entry);
           stillInside.push(entry);
@@ -4640,6 +4822,16 @@ function appComponent() {
       }
 
       this.cyc.insideSegments = stillInside;
+
+      // Progreso REAL: acumula la distancia recorrida por el camino desde la entrada
+      // (punto a punto), para CADA tramo activo. NO usar la recta al inicio: en tramos
+      // curvos/circulares esa recta engaña (cerca del final vuelves a acercarte al inicio).
+      for (const ins of stillInside) {
+        if (ins._lastLat != null && ins._lastLng != null) {
+          ins._distAccum = (ins._distAccum || 0) + haversineKm(ins._lastLat, ins._lastLng, lat, lng) * 1000;
+        }
+        ins._lastLat = lat; ins._lastLng = lng;
+      }
 
       // 4) Notificaciones de entrada/salida
       for (const e of newlyEntered) {
@@ -4667,18 +4859,28 @@ function appComponent() {
           else this.cyc.segGhost = null;
         }
       }
+      // Tramos anulados por desviación: NO cuentan como intento (no se registra tiempo)
+      for (const ab of abandoned) {
+        this.toast('↩️ Te has desviado de ' + ab.name + ' · tramo anulado');
+        this.haptic('error');
+        if (this.cyc.selectedSegId === ab.id) {
+          const next = stillInside[0];
+          this.cyc.selectedSegId = next?.id || null;
+          if (next) this.loadSegmentGhostData(next.id).catch(() => {});
+          else this.cyc.segGhost = null;
+        }
+      }
 
       // 5) Mirror al "activeSeg" (segmento mostrado en panel) - útil para getters legacy
       const sel = stillInside.find((s) => s.id === this.cyc.selectedSegId);
       if (sel) {
         // Actualiza elapsed/delta/dist del seleccionado
         const elapsed = Math.round((Date.now() - sel._enteredMs) / 1000);
-        const dFromStart = haversineKm(lat, lng, sel.start_lat, sel.start_lng) * 1000;
-        const totalM = sel.distance_m || Math.max(1, dFromStart);
+        const totalM = sel.distance_m || Math.max(1, sel._distAccum || 0);
         this.cyc.activeSeg = { ...sel, _startMs: sel._enteredMs };
         this.cyc.ghostElapsedFmt = this.formatSec(elapsed);
         this.cyc.ghostDeltaSec = sel.pr_time_sec ? elapsed - sel.pr_time_sec : null;
-        this.cyc.ghostDistInSeg = Math.min(totalM, dFromStart);
+        this.cyc.ghostDistInSeg = Math.min(totalM, sel._distAccum || 0);
       } else {
         this.cyc.activeSeg = null;
         this.cyc.ghostDeltaSec = null;
@@ -4728,9 +4930,29 @@ function appComponent() {
     },
 
     // ── Selector ghost panel ──
+    // Cambia de tramo seleccionado. Soporta tramos solapados (uno dentro de otro):
+    // refleja el nuevo de inmediato y recarga sus rivales sin esperar al próximo tick GPS.
     selectGhostSegment(segId) {
       this.cyc.selectedSegId = segId;
+      this.cyc.segPickerOpen = false;
       this.loadSegmentGhostData(segId).catch(() => {});
+      // Feedback inmediato: si estoy dentro del tramo, reflejo elapsed/delta ya.
+      const sel = (this.cyc.insideSegments || []).find((s) => s.id === segId);
+      if (sel) {
+        const elapsed = Math.round((Date.now() - sel._enteredMs) / 1000);
+        this.cyc.activeSeg = { ...sel, _startMs: sel._enteredMs };
+        this.cyc.ghostElapsedFmt = this.formatSec(elapsed);
+        this.cyc.ghostDeltaSec = sel.pr_time_sec ? elapsed - sel.pr_time_sec : null;
+        // ghostDistInSeg se recalcula con la próxima posición GPS (necesita lat/lng).
+      }
+    },
+    // Formatea un delta de tiempo de segmento: <60s → "32s", si no → "1:03".
+    // Redondea (los delta son float) para evitar números malformados.
+    fmtGhostDelta(sec) {
+      const r = Math.round(Math.abs(Number(sec) || 0));
+      if (r < 60) return r + 's';
+      const m = Math.floor(r / 60), s = r % 60;
+      return m + ':' + String(s).padStart(2, '0');
     },
     get ghostSelectedSegment() {
       const id = this.cyc.selectedSegId;
@@ -4767,32 +4989,65 @@ function appComponent() {
     get ghostMyY() {
       const rivals = this.ghostCompetitors;
       if (!rivals.length) return 50;
+      // Proporción de rivales por delante (0 = nadie delante → soy 1º → arriba;
+      // 1 = todos delante → soy último → abajo). Usa toda la altura útil [12..88].
       const ahead = rivals.filter((r) => r.deltaSec > 0).length;
-      const behind = rivals.filter((r) => r.deltaSec < 0).length;
-      if (behind === 0 && ahead > 0) return 85; // todos delante → soy último
-      if (ahead === 0 && behind > 0) return 15; // todos detrás → soy primero
-      return 50;
+      const frac = ahead / rivals.length;
+      return Math.round(12 + frac * 76);
     },
 
-    // Competidores con posición vertical Y (top %) y carril X (lane 0..4).
-    // Ventana ±90s (más generosa que la horizontal para que entren).
+    // Ventana del pentagrama: ±3 min. Rivales fuera de ventana no se pintan (van a
+    // las flechas de overflow). delta>0 → me llevan ventaja → arriba (top menor).
+    get ghostStaffWindowS() { return 180; },
     get ghostCompetitorsVertical() {
       const myY = this.ghostMyY;
-      const WINDOW_S = 90;
-      // Carriles: 4 columnas a los lados de mi línea central (carriles 0,1,3,4 — el 2 es mío)
-      const LANE_X = [12, 30, 70, 88]; // %
-      return this.ghostCompetitors.map((c, i) => {
-        // delta > 0 → me llevan ventaja → visualmente ARRIBA (top menor)
-        const offset = Math.max(-1, Math.min(1, c.deltaSec / WINDOW_S));
-        const y = Math.max(5, Math.min(95, myY - offset * 40));
-        const laneIdx = (Math.abs(c.id || i) % LANE_X.length);
-        return {
-          ...c,
-          y,
-          x: LANE_X[laneIdx],
-          dir: c.deltaSec > 0 ? 'ahead' : 'behind',
-        };
-      });
+      const W = this.ghostStaffWindowS;
+      const LANE_X = [20, 40, 60, 80]; // 4 carriles
+      return this.ghostCompetitors
+        .filter((c) => Math.abs(c.deltaSec) <= W)
+        .map((c, i) => {
+          const offset = Math.max(-1, Math.min(1, c.deltaSec / W));
+          const y = Math.max(6, Math.min(94, myY - offset * 42));
+          const laneIdx = (Math.abs(Math.round(c.id || i)) % LANE_X.length);
+          return {
+            ...c,
+            y,
+            x: LANE_X[laneIdx],
+            dir: c.deltaSec > 0 ? 'ahead' : 'behind',
+          };
+        });
+    },
+    // Rivales fuera de la ventana de ±3 min (para las flechas de overflow).
+    get ghostBeyondAhead() {
+      const W = this.ghostStaffWindowS;
+      return this.ghostCompetitors.filter((c) => c.deltaSec > W).length;
+    },
+    get ghostBeyondBehind() {
+      const W = this.ghostStaffWindowS;
+      return this.ghostCompetitors.filter((c) => c.deltaSec < -W).length;
+    },
+    // Mi posición en el tramo (1 = cabeza). Rivales por delante + 1.
+    get ghostMyRank() {
+      return this.ghostCompetitors.filter((c) => c.deltaSec > 0).length + 1;
+    },
+    // Distancia recorrida dentro del tramo, formateada (m hasta 1 km, luego km).
+    get ghostDistInSegFmt() {
+      const m = this.cyc.ghostDistInSeg || 0;
+      return m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
+    },
+    // Segundos estimados hasta la meta del tramo (dist restante / velocidad actual).
+    get ghostSecToFinish() {
+      const a = this.cyc.activeSeg;
+      if (!a || !a.distance_m) return null;
+      const remainM = a.distance_m - (this.cyc.ghostDistInSeg || 0);
+      const sp = this.cyc.speed || 0; // km/h
+      if (remainM <= 0) return 0;
+      if (sp < 1) return null; // parado: no estimamos
+      return remainM / (sp / 3.6);
+    },
+    get ghostNearFinish() {
+      const s = this.ghostSecToFinish;
+      return s != null && s >= 0 && s <= 30;
     },
 
     // El rival inmediatamente por delante (delta>0 más pequeño).
@@ -4900,7 +5155,9 @@ function appComponent() {
         this.cyc.segEdit.ride = ride;
         this.cyc.segEdit.start = null;
         this.cyc.segEdit.end = null;
-        this.cyc.segEdit.name = '';
+        this.cyc.segEdit.pathPts = null;
+        // En modo edición conservamos el nombre; en creación empezamos vacío.
+        if (!this.cyc.segEdit.editSegId) this.cyc.segEdit.name = '';
         this.cyc.sub = 'segment-edit';
         this.$nextTick(() => this._initSegEditMap());
       } catch (e) { alert(e.message); }
@@ -5097,6 +5354,8 @@ function appComponent() {
       }
       e.distance_m = Math.round(distM);
       e.ele_gain_m = Math.round(eleGain);
+      // Guarda el trazado real (tramo de la ruta) para persistirlo como polyline del segmento.
+      e.pathPts = slice.map((p) => [p.lat, p.lng]);
       // Actualiza source resaltada
       const src = map.getSource('seg-highlight');
       if (src) {
@@ -5117,6 +5376,7 @@ function appComponent() {
       }
       e.start = null; e.end = null;
       e.distance_m = null; e.ele_gain_m = null;
+      e.pathPts = null;
       e.markingMode = null;
       if (map) map.getCanvas().style.cursor = '';
     },
@@ -5126,18 +5386,28 @@ function appComponent() {
       if (!e.start || !e.end || !e.name?.trim()) return;
       e.saving = true;
       try {
-        const seg = await cyclingApi.createSegment({
-          name: e.name.trim(),
+        const geo = {
           start_lat: e.start[0], start_lng: e.start[1],
           end_lat: e.end[0], end_lng: e.end[1],
           distance_m: e.distance_m || null,
-          source: 'manual_post',
-        });
-        // Backfill: escanea todas las rutas pasadas y construye el ranking
-        const result = await cyclingApi.backfillSegment(seg.id);
+          polyline: e.pathPts && e.pathPts.length >= 2 ? e.pathPts : null, // trazado real (curva, no recta)
+        };
+        let result, seg;
+        if (e.editSegId) {
+          // Rehacer trazado de un segmento existente: actualiza geometría + recalcula intentos.
+          await cyclingApi.updateSegmentName(e.editSegId, e.name.trim());
+          result = await cyclingApi.updateSegmentGeometry(e.editSegId, geo);
+          seg = result.segment;
+          this.toast(`Trazado actualizado · ${result.ranking?.length || 0} pasadas recalculadas`);
+        } else {
+          seg = await cyclingApi.createSegment({ name: e.name.trim(), source: 'manual_post', ...geo });
+          // Backfill: escanea todas las rutas pasadas y construye el ranking
+          result = await cyclingApi.backfillSegment(seg.id);
+          this.toast(`Segmento creado · ${result.ranking?.length || 0} pasadas detectadas`);
+        }
         this.cyc.lastSegment = result.segment || seg;
         this.cyc.lastRanking = result.ranking || [];
-        this.toast(`Segmento creado · ${result.ranking?.length || 0} pasadas detectadas`);
+        e.editSegId = null;
         await this.loadSegments();
         this.cyc.sub = 'segment-ranking';
       } catch (err) {
@@ -5162,8 +5432,8 @@ window.app = appComponent;
 
 // Versión deployada (incrementar al hacer deploy)
 window.APP_VERSION = {
-  version: 'v119',
-  builtAt: '2026-06-05T12:00:00Z',
+  version: 'v130',
+  builtAt: '2026-07-13T10:00:00Z',
 };
 
 // Directiva Alpine para number count-up: x-num="value"
@@ -5194,8 +5464,17 @@ document.addEventListener('alpine:init', () => {
 
 (function loadAlpine() {
   if (window.Alpine) return;
-  const s = document.createElement('script');
-  s.src = 'https://unpkg.com/alpinejs@3.13.10/dist/cdn.min.js';
-  s.defer = true;
-  document.head.appendChild(s);
+  // Alpine es CRÍTICO: sin él la app no arranca. Servimos una copia LOCAL
+  // (mismo origen → cacheable por el SW, sin depender de unpkg). Si por lo que
+  // sea faltara, caemos al CDN como último recurso.
+  const local = '/js/vendor/alpine-3.13.10.min.js';
+  const cdn = 'https://unpkg.com/alpinejs@3.13.10/dist/cdn.min.js';
+  const inject = (src, isFallback) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.defer = true;
+    if (!isFallback) s.onerror = () => { if (!window.Alpine) inject(cdn, true); };
+    document.head.appendChild(s);
+  };
+  inject(local, false);
 })();

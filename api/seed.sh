@@ -19,9 +19,9 @@ curl -fsSL -X POST "$API/api/profile" \
   -d '{
     "display_name": "RJJ",
     "timezone": "Europe/Madrid",
-    "llm_provider": "openrouter",
+    "llm_provider": "aimlapi",
     "llm_model": "anthropic/claude-sonnet-4.6",
-    "nutrition_provider": "openrouter",
+    "nutrition_provider": "aimlapi",
     "nutrition_model": "deepseek/deepseek-chat",
     "checkin_start_hour": 8,
     "checkin_end_hour": 23,

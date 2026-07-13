@@ -89,24 +89,35 @@ function endpointFor(provider) {
   switch (provider) {
     case 'openai': return 'https://api.openai.com/v1/chat/completions';
     case 'deepseek': return 'https://api.deepseek.com/v1/chat/completions';
-    case 'openrouter': return 'https://openrouter.ai/api/v1/chat/completions';
+    case 'aimlapi': return 'https://api.aimlapi.com/v1/chat/completions';
     case 'anthropic': return 'https://api.anthropic.com/v1/messages';
     case 'google': return null;
     default: return null;
   }
 }
 
+// Gateway por defecto: AIML API (OpenAI-compatible, catálogo estilo vendor/model).
+// Sustituye a OpenRouter. Alias del provider legacy 'openrouter' → 'aimlapi' para que
+// los perfiles guardados en BD sigan funcionando sin migración de datos.
+const DEFAULT_PROVIDER = 'aimlapi';
+function normProvider(p) { return (!p || p === 'openrouter') ? DEFAULT_PROVIDER : p; }
+
+// Unos pocos IDs de modelo de OpenRouter no existen tal cual en AIML API.
+// Los mapeamos a su equivalente válido para no romper perfiles ya guardados.
+const MODEL_ALIASES = {
+  'openai/gpt-5.4': 'openai/gpt-5.4-2026-03-05',
+  'openai/gpt-5.5': 'openai/gpt-5.5-2026-04-23',
+  'deepseek/deepseek-v3.2-exp': 'deepseek/deepseek-chat-v3.1',
+};
+function normModel(m) { return (m && MODEL_ALIASES[m]) || m; }
+
 async function callOpenAICompat(provider, key, model, system, messages, jsonOnly) {
   const body = {
-    model,
+    model: normModel(model),
     messages: [{ role: 'system', content: system }, ...messages],
     ...(jsonOnly ? { response_format: { type: 'json_object' } } : {}),
   };
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
-  if (provider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://evolvea.pages.dev';
-    headers['X-Title'] = 'Evolvea';
-  }
   const res = await fetch(endpointFor(provider), { method: 'POST', headers, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`${provider} ${res.status}: ${await res.text()}`);
   const j = await res.json();
@@ -116,20 +127,16 @@ async function callOpenAICompat(provider, key, model, system, messages, jsonOnly
 // Análisis nutricional desde foto (data URL o base64). Usa visión del modelo.
 // `hint` opcional: texto que el usuario añade junto a la foto (ej: "comeré la mitad").
 export async function parseNutritionFromImage(profile, dataUrl, env, hint = null) {
-  const provider = profile.nutrition_provider || profile.llm_provider || 'openrouter';
-  const key = profile.nutrition_api_key || profile.llm_api_key || (env?.OPENROUTER_API_KEY);
+  const provider = normProvider(profile.nutrition_provider || profile.llm_provider);
+  const key = profile.nutrition_api_key || profile.llm_api_key || fallbackKey(provider, env);
   // Modelo de visión: gpt-5.4-mini por defecto (vision + barato + JSON estable)
-  const model = profile.vision_model || 'openai/gpt-5.4-mini';
+  const model = normModel(profile.vision_model || 'openai/gpt-5.4-mini');
   if (!key) throw new Error('Falta API key');
-  if (provider !== 'openrouter' && provider !== 'openai' && provider !== 'anthropic') {
+  if (provider !== 'aimlapi' && provider !== 'openai' && provider !== 'anthropic') {
     throw new Error('Provider sin soporte de visión: ' + provider);
   }
 
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
-  if (provider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://evolvea.pages.dev';
-    headers['X-Title'] = 'Evolvea';
-  }
 
   // Cuando hay foto + texto, queremos una SÍNTESIS de ambas señales:
   //   • La foto aporta items visibles + tamaños/porciones.
@@ -162,10 +169,9 @@ export async function parseNutritionFromImage(profile, dataUrl, env, hint = null
     max_tokens: 1600,
     response_format: { type: 'json_object' },
   };
-  const url = provider === 'openai' ? 'https://api.openai.com/v1/chat/completions'
-    : provider === 'anthropic' ? null  // Anthropic usa otro shape, evitamos
-    : 'https://openrouter.ai/api/v1/chat/completions';
-  if (!url) throw new Error('Usa provider=openrouter para visión');
+  const url = provider === 'anthropic' ? null  // Anthropic usa otro shape, evitamos
+    : endpointFor(provider);
+  if (!url) throw new Error('Este provider no soporta visión por este camino');
   const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`vision ${res.status} (${model}): ${(await res.text()).slice(0, 300)}`);
   const j = await res.json();
@@ -234,7 +240,8 @@ export async function callLLM({ provider, key, model, system, messages, jsonOnly
 
 function fallbackKey(provider, env) {
   if (!env) return null;
-  if (provider === 'openrouter') return env.OPENROUTER_API_KEY;
+  // AIML API es el gateway por defecto; 'openrouter' es legacy y usa la misma key.
+  if (provider === 'aimlapi' || provider === 'openrouter') return env.AIMLAPI_API_KEY || env.OPENROUTER_API_KEY;
   if (provider === 'anthropic') return env.ANTHROPIC_API_KEY;
   if (provider === 'openai') return env.OPENAI_API_KEY;
   if (provider === 'deepseek') return env.DEEPSEEK_API_KEY;
@@ -242,7 +249,7 @@ function fallbackKey(provider, env) {
 }
 
 export async function callCoach(profile, messages, { jsonOnly = false, env } = {}) {
-  const provider = profile.llm_provider || 'openrouter';
+  const provider = normProvider(profile.llm_provider);
   return callLLM({
     provider,
     key: profile.llm_api_key || fallbackKey(provider, env),
@@ -257,16 +264,12 @@ export async function callCoach(profile, messages, { jsonOnly = false, env } = {
 // y devuelve una recomendación en texto. NO persiste nada.
 export async function nutritionCoachSuggest(profile, { images, contextText, dayCtx }, env) {
   if (!images?.length) throw new Error('Falta imagen');
-  const provider = profile.nutrition_provider || profile.llm_provider || 'openrouter';
-  const key = profile.nutrition_api_key || profile.llm_api_key || (env?.OPENROUTER_API_KEY);
-  const model = profile.vision_model || 'openai/gpt-5.4-mini';
+  const provider = normProvider(profile.nutrition_provider || profile.llm_provider);
+  const key = profile.nutrition_api_key || profile.llm_api_key || fallbackKey(provider, env);
+  const model = normModel(profile.vision_model || 'openai/gpt-5.4-mini');
   if (!key) throw new Error('Falta API key');
 
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
-  if (provider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://evolvea.pages.dev';
-    headers['X-Title'] = 'Evolvea';
-  }
 
   const goalLabel = dayCtx?.goal === 'lose_weight' ? 'perder grasa'
                   : dayCtx?.goal === 'gain_weight' ? 'ganar masa muscular'
@@ -325,8 +328,7 @@ Reglas:
     max_tokens: 600,
   };
 
-  const url = provider === 'openai' ? 'https://api.openai.com/v1/chat/completions'
-            : 'https://openrouter.ai/api/v1/chat/completions';
+  const url = endpointFor(provider);
   const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`vision ${res.status} (${model}): ${(await res.text()).slice(0, 200)}`);
   const j = await res.json();
@@ -383,7 +385,7 @@ REGLAS:
 
 export async function editGymSessionWithLLM(profile, snapshot, instruction, env) {
   if (!instruction?.trim()) throw new Error('Falta instrucción');
-  const provider = profile.llm_provider || 'openrouter';
+  const provider = normProvider(profile.llm_provider);
   const key = profile.llm_api_key || fallbackKey(provider, env);
   const model = profile.llm_model || 'anthropic/claude-sonnet-4.6';
   if (!key) throw new Error('Falta API key del coach');
@@ -410,10 +412,10 @@ Devuelve sólo el JSON con operations+summary o error.`;
 }
 
 export async function parseNutrition(profile, text, env) {
-  const provider = profile.nutrition_provider || profile.llm_provider || 'openrouter';
+  const provider = normProvider(profile.nutrition_provider || profile.llm_provider);
   const key = profile.nutrition_api_key || profile.llm_api_key || fallbackKey(provider, env);
   const model = profile.nutrition_model || (
-    provider === 'openrouter' ? 'deepseek/deepseek-chat'
+    provider === 'aimlapi' ? 'deepseek/deepseek-chat'
     : provider === 'deepseek' ? 'deepseek-chat'
     : provider === 'openai' ? 'gpt-4o-mini'
     : provider === 'anthropic' ? 'claude-haiku-4-5-20251001'

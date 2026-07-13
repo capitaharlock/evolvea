@@ -11,7 +11,7 @@ import { sendWebPush } from './push.js';
 
 // Versión desplegada. Debe coincidir con web/js/app.js window.APP_VERSION.
 // El cliente consulta /api/version (1/día) y si difiere muestra banner de update.
-const APP_VERSION = 'v119';
+const APP_VERSION = 'v130';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
@@ -272,8 +272,9 @@ async function fetchReadinessWeather(lat, lng, durationHours = 2) {
 // Devuelve { muscle: {level, label}, nutrition: {level, label} } o null si falla.
 async function evaluateReadinessLLM(profile, { cyclingHistory, meals }, env) {
   const { callLLM } = await import('./coach.js');
-  const provider = profile.nutrition_provider || profile.llm_provider || 'openrouter';
-  const key = profile.nutrition_api_key || profile.llm_api_key || env?.OPENROUTER_API_KEY;
+  const rawProvider = profile.nutrition_provider || profile.llm_provider;
+  const provider = (!rawProvider || rawProvider === 'openrouter') ? 'aimlapi' : rawProvider;
+  const key = profile.nutrition_api_key || profile.llm_api_key || env?.AIMLAPI_API_KEY || env?.OPENROUTER_API_KEY;
   if (!key) return null;
   const model = profile.nutrition_model || 'deepseek/deepseek-chat';
   const system = `Evalúas si un ciclista debería salir a rodar AHORA. Devuelves SOLO JSON, sin prosa.
@@ -1913,6 +1914,14 @@ Dame UNA alternativa.`;
       }
     }
     return json({ segment, attempts: attempts || [], pr_polyline }, 200, cors(env, req));
+  }
+  // Rehacer trazado de un segmento existente + recalcular intentos (backfill).
+  if (p.startsWith('/api/cycling/segments/') && p.endsWith('/geometry') && method === 'PATCH') {
+    const id = parsePathId(p.split('/')[4]); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));
+    const body = await req.json();
+    await cyc.updateSegmentGeometry(id, body);
+    const result = await cyc.backfillSegmentAttempts(id);
+    return json(result, 200, cors(env, req));
   }
   if (p.startsWith('/api/cycling/segments/') && method === 'PATCH') {
     const id = parsePathId(p.split('/').pop()); if (!id) return json({ error: 'id inválido' }, 400, cors(env, req));

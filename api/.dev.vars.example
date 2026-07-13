@@ -15,10 +15,10 @@ VAPID_PUBLIC_KEY="B..."
 VAPID_PRIVATE_KEY="..."
 VAPID_SUBJECT="mailto:tu@email.com"
 
-# OpenRouter (LLM coach + nutrición). Crea una key en https://openrouter.ai/keys
-OPENROUTER_API_KEY="sk-or-v1-..."
+# AIML API (LLM coach + nutrición, OpenAI-compatible). Key en https://aimlapi.com/app/keys
+AIMLAPI_API_KEY="..."
 
-# Opcionales (sólo si usas estos providers directamente, no por OpenRouter):
+# Opcionales (sólo si usas estos providers directamente, no por AIML API):
 # ANTHROPIC_API_KEY="sk-ant-..."
 # OPENAI_API_KEY="sk-..."
 # DEEPSEEK_API_KEY="sk-..."
